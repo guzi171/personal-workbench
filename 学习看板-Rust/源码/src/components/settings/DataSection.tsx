@@ -9,6 +9,7 @@ interface DataSectionProps {
   clearArmed: boolean;
   onOpenDataDir: () => void;
   onExportJson: () => void;
+  onExportFullBackup?: () => void;
   onRestoreBackup?: () => void;
   onArmClear: () => void;
   onCancelClear: () => void;
@@ -22,6 +23,7 @@ export function DataSection({
   clearArmed,
   onOpenDataDir,
   onExportJson,
+  onExportFullBackup,
   onRestoreBackup,
   onArmClear,
   onCancelClear,
@@ -65,15 +67,26 @@ export function DataSection({
       <div className="data-grid">
         <button type="button" className="btn btn-secondary btn-small" onClick={onExportJson}>
           <Download size={14} aria-hidden="true" />
-          导出 JSON 备份
+          导出学习备份
         </button>
+        {onExportFullBackup ? (
+          <button
+            type="button"
+            className="btn btn-secondary btn-small"
+            onClick={onExportFullBackup}
+            title="导出学习记录、笔记、目标与启动器分类条目，适合跨电脑迁移"
+          >
+            <Download size={14} aria-hidden="true" />
+            导出全量备份
+          </button>
+        ) : null}
         {onRestoreBackup ? (
           <button
             type="button"
             className="btn btn-secondary btn-small"
             onClick={onRestoreBackup}
             disabled={timerStatus !== 'idle'}
-            title={timerStatus !== 'idle' ? '请先结束当前计时' : undefined}
+            title={timerStatus !== 'idle' ? '请先结束当前计时' : '自动识别学习备份或全量备份'}
           >
             恢复 JSON 备份
           </button>

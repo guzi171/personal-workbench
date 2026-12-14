@@ -1,7 +1,7 @@
 {
   "name": "study-dashboard",
   "private": true,
-  "version": "1.16.0",
+  "version": "1.17.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -16,7 +16,8 @@
     "desktop:build": "tauri build",
     "desktop:build:clean": "tauri build && node scripts/clean-build-artifacts.mjs --debug-only --prune-bundles",
     "clean:cache": "node scripts/clean-build-artifacts.mjs --debug-only --prune-bundles",
-    "clean:all": "node scripts/clean-build-artifacts.mjs --all-target --prune-bundles"
+    "clean:all": "node scripts/clean-build-artifacts.mjs --all-target --prune-bundles",
+    "publish:release": "node scripts/publish-release.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.12.5",

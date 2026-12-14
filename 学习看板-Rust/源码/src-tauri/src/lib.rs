@@ -13,6 +13,7 @@ mod model;
 mod stats;
 mod store;
 mod tray;
+mod updater;
 
 use store::AppStore;
 
@@ -96,8 +97,10 @@ pub fn run() {
             commands::add_note,
             commands::update_note,
             commands::delete_note,
+            commands::set_note_pinned,
             commands::import_data,
             commands::restore_backup,
+            commands::export_full_backup,
             commands::clear_data,
             commands::export_to_path,
             commands::open_data_dir,
@@ -128,8 +131,11 @@ pub fn run() {
             launcher::toggle_desktop_icons,
             logging::log_client_event,
             logging::open_logs_dir,
+            updater::check_for_updates,
+            updater::install_update,
         ])
         .setup(move |app| {
+            updater::cleanup_old_exe();
             let dir = data_file(app.handle()).expect("无法定位应用数据目录");
             logging::init(&dir.join("logs"));
             logging::write(

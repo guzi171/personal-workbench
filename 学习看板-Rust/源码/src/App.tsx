@@ -41,10 +41,13 @@ import {
 } from './lib/format';
 import { buildExportBundle, downloadFile } from './lib/transfer';
 import {
+  checkForUpdates,
+  exportFullBackup,
   exportToPath,
   openDataDir,
   restoreBackup,
   setMiniTimer,
+  type UpdateCheckResult,
 } from './lib/commands';
 import type {
   StudySession,
@@ -146,6 +149,7 @@ export default function App() {
     null,
   );
   const [toast, setToast] = useState<ToastMessage | null>(null);
+  const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckResult | null>(null);
   const toastIdRef = useRef(0);
   const awayStartRef = useRef<number | null>(null);
   const [manualDefault, setManualDefault] = useState(() =>
@@ -236,6 +240,26 @@ export default function App() {
     return Promise.resolve(true);
   }, []);
   const restoredNoticeRef = useRef(false);
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    const timer = window.setTimeout(() => {
+      void checkForUpdates()
+        .then((res) => {
+          if (res.hasUpdate) {
+            setAvailableUpdate(res);
+            showToast(
+              `发现新版本 v${res.latestVersion.replace(/\.0$/, '')}`,
+              'info',
+              '去更新',
+              () => setSettingsView('overview'),
+            );
+          }
+        })
+        .catch(() => undefined);
+    }, 5_000);
+    return () => window.clearTimeout(timer);
+  }, [showToast]);
 
   useEffect(() => {
     if (data.isLoading || !data.restoredTimer || restoredNoticeRef.current) {
@@ -613,20 +637,36 @@ export default function App() {
     );
   };
 
+  const handleExportFullBackup = async () => {
+    if (!isTauri()) return;
+    try {
+      const path = await save({
+        defaultPath: `个人工作台-全量备份-${dateKey(Date.now())}.json`,
+        filters: [{ name: 'JSON', extensions: ['json'] }],
+      });
+      if (!path) return;
+      await exportFullBackup(path);
+      showToast('全量备份（含启动器）已导出', 'success');
+    } catch (error) {
+      showToast(`导出失败：${String(error)}`, 'error');
+    }
+  };
+
   const handleRestoreBackup = async () => {
     try {
       const path = await open({ multiple: false, filters: [{ name: 'JSON', extensions: ['json'] }] });
       if (!path) return;
       const confirmed = await ask(
-        '此操作会覆盖当前学习数据，不会修改启动器。覆盖前会在数据目录的 backups 文件夹保存恢复点。',
-        { title: '恢复学习备份', kind: 'warning', okLabel: '恢复', cancelLabel: '取消' },
+        '此操作会覆盖当前数据（若为全量备份，会同时恢复启动器分类与条目）。覆盖前会在数据目录的 backups 文件夹自动保存恢复点。',
+        { title: '恢复 JSON 备份', kind: 'warning', okLabel: '恢复', cancelLabel: '取消' },
       );
       if (!confirmed) return;
       await restoreBackup(path);
+      void launcher.refresh().catch(() => undefined);
       noteDrafts.setEditingId(null);
       noteDrafts.setEditDraft('');
       noteDrafts.setError('');
-      showToast('学习备份已恢复，旧数据已另存为恢复点', 'success');
+      showToast('备份已恢复，旧数据已另存为恢复点', 'success');
     } catch (error) {
       showToast(`恢复失败：${String(error)}`, 'error');
     }
@@ -690,10 +730,12 @@ export default function App() {
       miniTimerEnabled={miniTimerEnabled}
       onMiniTimerChange={setMiniTimerEnabledPersisted}
       onExportJson={() => void handleExportJson()}
+      onExportFullBackup={isTauri() ? () => void handleExportFullBackup() : undefined}
       onRestoreBackup={isTauri() ? () => void handleRestoreBackup() : undefined}
       onClearAll={data.clearData}
       onOpenDataDir={handleOpenDataDir}
       onNotify={showToast}
+      availableUpdate={availableUpdate}
     />
   );
 

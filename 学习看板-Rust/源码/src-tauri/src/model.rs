@@ -98,6 +98,10 @@ pub struct StudySession {
     pub task_id: Option<String>,
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StudyNote {
@@ -107,6 +111,8 @@ pub struct StudyNote {
     pub created_at: i64,
     #[serde(default)]
     pub updated_at: i64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pinned: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]

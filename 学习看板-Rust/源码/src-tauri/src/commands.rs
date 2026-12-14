@@ -235,6 +235,15 @@ pub fn delete_note(store: State<'_, AppStore>, id: String) -> Result<AppView, St
 }
 
 #[tauri::command]
+pub fn set_note_pinned(
+    store: State<'_, AppStore>,
+    id: String,
+    pinned: bool,
+) -> Result<AppView, String> {
+    store.set_note_pinned(&id, pinned)
+}
+
+#[tauri::command]
 pub fn set_current_task(
     store: State<'_, AppStore>,
     id: Option<String>,
@@ -279,8 +288,65 @@ pub fn clear_data(store: State<'_, AppStore>, scope: String) -> Result<AppView, 
 }
 
 #[tauri::command]
-pub fn restore_backup(store: State<'_, AppStore>, path: String) -> Result<AppView, String> {
+pub fn restore_backup(
+    store: State<'_, AppStore>,
+    launcher: State<'_, crate::launcher::LauncherState>,
+    path: String,
+) -> Result<AppView, String> {
+    let raw = std::fs::read_to_string(&path).map_err(|error| format!("读取备份文件失败：{error}"))?;
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
+        if value.get("bundleType").and_then(|v| v.as_str()) == Some("full") {
+            let study_val = value
+                .get("study")
+                .ok_or_else(|| "全量备份缺少学习数据。".to_string())?;
+            let launcher_val = value
+                .get("launcher")
+                .ok_or_else(|| "全量备份缺少启动器数据。".to_string())?;
+            let incoming_launcher: crate::launcher::LauncherStore =
+                serde_json::from_value(launcher_val.clone())
+                    .map_err(|error| format!("解析启动器备份失败：{error}"))?;
+            let temp = tempfile::NamedTempFile::new()
+                .map_err(|error| format!("创建临时恢复文件失败：{error}"))?;
+            let study_text = serde_json::to_string_pretty(study_val)
+                .map_err(|error| format!("序列化学习数据失败：{error}"))?;
+            std::fs::write(temp.path(), study_text)
+                .map_err(|error| format!("写入临时恢复文件失败：{error}"))?;
+            let view = store.restore_backup(temp.path())?;
+            launcher.replace_store(incoming_launcher)?;
+            return Ok(view);
+        }
+    }
     store.restore_backup(std::path::Path::new(&path))
+}
+
+#[tauri::command]
+pub fn export_full_backup(
+    store: State<'_, AppStore>,
+    launcher: State<'_, crate::launcher::LauncherState>,
+    path: String,
+) -> Result<(), String> {
+    let study_raw = store.export_json()?;
+    let study_val: serde_json::Value =
+        serde_json::from_str(&study_raw).map_err(|error| format!("解析学习数据失败：{error}"))?;
+    let launcher_snapshot = launcher.export_snapshot()?;
+    let bundle = serde_json::json!({
+        "app": "personal-workbench",
+        "bundleType": "full",
+        "version": 1,
+        "exportedAt": chrono::Utc::now().to_rfc3339(),
+        "study": study_val,
+        "launcher": launcher_snapshot,
+    });
+    let text = serde_json::to_string_pretty(&bundle)
+        .map_err(|error| format!("序列化全量备份失败：{error}"))?;
+    let target = std::path::PathBuf::from(path);
+    if let Some(parent) = target.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|error| format!("创建目录失败：{error}"))?;
+        }
+    }
+    crate::store::write_atomic(&target, text.as_bytes())
+        .map_err(|error| format!("写入全量备份失败：{error}"))
 }
 
 #[tauri::command]

@@ -14,7 +14,8 @@ import { GoalSection } from './settings/GoalSection';
 import { SubjectsSection } from './settings/SubjectsSection';
 import { StartupSection } from './settings/StartupSection';
 import { DataSection } from './settings/DataSection';
-import { getAutostart, setAutostart } from '../lib/commands';
+import { UpdateSection } from './settings/UpdateSection';
+import { getAutostart, setAutostart, type UpdateCheckResult } from '../lib/commands';
 import { isTauri } from '../lib/desktop';
 import type { ThemeId } from '../hooks/useTheme';
 
@@ -52,12 +53,14 @@ interface SettingsDrawerProps {
     targetId?: string,
   ) => Promise<boolean>;
   onExportJson: () => void;
+  onExportFullBackup?: () => void;
   onRestoreBackup?: () => void;
   onClearAll: (scope: 'sessions' | 'all') => Promise<boolean>;
   onOpenDataDir: () => void;
   onNotify: (message: string, tone?: ToastTone) => void;
   miniTimerEnabled: boolean;
   onMiniTimerChange: (enabled: boolean) => Promise<boolean>;
+  availableUpdate?: UpdateCheckResult | null;
 }
 
 
@@ -80,12 +83,14 @@ export function SettingsDrawer({
   onArchiveSubject,
   onDeleteSubject,
   onExportJson,
+  onExportFullBackup,
   onRestoreBackup,
   onClearAll,
   onOpenDataDir,
   onNotify,
   miniTimerEnabled,
   onMiniTimerChange,
+  availableUpdate = null,
 }: SettingsDrawerProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -474,10 +479,17 @@ export function SettingsDrawer({
             clearArmed={clearArmed}
             onOpenDataDir={onOpenDataDir}
             onExportJson={onExportJson}
+            onExportFullBackup={onExportFullBackup}
             onRestoreBackup={onRestoreBackup}
             onArmClear={() => setClearArmed(true)}
             onCancelClear={() => setClearArmed(false)}
             onConfirmClear={() => void clearNow()}
+          />
+
+          <UpdateSection
+            timerStatus={timerStatus}
+            initialUpdate={availableUpdate}
+            onNotify={onNotify}
           />
         </div>
       </div>

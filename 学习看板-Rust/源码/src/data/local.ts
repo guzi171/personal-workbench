@@ -914,6 +914,15 @@ export function useLocalStudyData(): StudyDataApi {
     })));
   };
 
+  const setNotePinned = async (id: string, pinned: boolean) => {
+    return Boolean(commit((previous) => ({
+      ...previous,
+      notes: previous.notes.map((note) =>
+        note.id === id ? { ...note, pinned } : note,
+      ),
+    })));
+  };
+
   return {
     subjects: state.subjects,
     sessions: state.sessions,
@@ -953,6 +962,7 @@ export function useLocalStudyData(): StudyDataApi {
     addNote,
     updateNote,
     deleteNote,
+    setNotePinned,
     importData,
     clearData,
     completeOnboarding,

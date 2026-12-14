@@ -207,6 +207,43 @@ impl LauncherState {
         })
     }
 
+    pub fn export_snapshot(&self) -> Result<LauncherStore, String> {
+        self.with_store(|store| Ok(store.clone()))
+    }
+
+    pub fn replace_store(&self, mut incoming: LauncherStore) -> Result<LauncherView, String> {
+        if incoming.categories.is_empty() {
+            return Err("启动器备份缺少分类列表。".to_string());
+        }
+        let first_cat = incoming.categories[0].id.clone();
+        let valid_cats: std::collections::HashSet<String> =
+            incoming.categories.iter().map(|c| c.id.clone()).collect();
+        for item in &mut incoming.items {
+            if !valid_cats.contains(&item.category_id) {
+                item.category_id = first_cat.clone();
+            }
+        }
+        incoming.version = STORE_VERSION;
+        let backups_dir = self.dir.join("backups");
+        let _ = fs::create_dir_all(&backups_dir);
+        let current_file = self.dir.join(STORE_FILE);
+        if current_file.exists() {
+            let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+            let backup_path = backups_dir.join(format!("launcher-before-restore-{stamp}.json"));
+            let _ = fs::copy(&current_file, backup_path);
+        }
+        self.edit(|store| {
+            *store = incoming;
+            Ok(())
+        })?;
+        if let Ok(mut cache) = self.resolved_paths.lock() {
+            cache.clear();
+        }
+        if let Ok(mut cache) = self.icon_cache.lock() {
+            cache.clear();
+        }
+        self.view()
+    }
     fn view(&self) -> Result<LauncherView, String> {
         let LauncherStore { mut categories, mut items, manual_categories, .. } =
             self.with_store(|store| Ok(store.clone()))?;

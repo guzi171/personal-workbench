@@ -102,6 +102,9 @@ export const updateNote = (id: string, content: string) =>
 export const deleteNote = (id: string) =>
   invoke<AppView>('delete_note', { id });
 
+export const setNotePinned = (id: string, pinned: boolean) =>
+  invoke<AppView>('set_note_pinned', { id, pinned });
+
 export const setCurrentTask = (id: string | null) =>
   invoke<AppView>('set_current_task', { id });
 
@@ -124,6 +127,9 @@ export const clearData = (scope: 'sessions' | 'all') =>
 
 export const exportToPath = (kind: 'json' | 'csv', path: string) =>
   invoke<void>('export_to_path', { kind, path });
+
+export const exportFullBackup = (path: string) =>
+  invoke<void>('export_full_backup', { path });
 
 export const restoreBackup = (path: string) => invoke<AppView>('restore_backup', { path });
 
@@ -154,3 +160,24 @@ export const setAutostart = (enabled: boolean) =>
   invoke<boolean>('set_autostart', { enabled });
 
 export const retrySave = () => invoke<AppView>('retry_save');
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  installMode: 'portable' | 'installer' | string;
+  notes: string;
+  publishedAt: string;
+  downloadUrl: string;
+  sha256: string;
+}
+
+export const checkForUpdates = (manifestUrl?: string) =>
+  invoke<UpdateCheckResult>('check_for_updates', {
+    manifestUrl: manifestUrl?.trim() ? manifestUrl.trim() : null,
+  });
+
+export const installUpdate = (manifestUrl?: string) =>
+  invoke<string>('install_update', {
+    manifestUrl: manifestUrl?.trim() ? manifestUrl.trim() : null,
+  });

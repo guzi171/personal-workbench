@@ -76,6 +76,7 @@ export interface StudyDataApi {
   addNote: (content: string) => Promise<boolean>;
   updateNote: (id: string, content: string) => Promise<boolean>;
   deleteNote: (id: string) => Promise<boolean>;
+  setNotePinned: (id: string, pinned: boolean) => Promise<boolean>;
   importData: (
     payload: ImportPayload,
     mode: ImportMode,
@@ -265,6 +266,9 @@ function useDesktopStudyData(): StudyDataApi {
     },
     deleteNote: async (id) => {
       return Boolean(await apply(commands.deleteNote(id)));
+    },
+    setNotePinned: async (id, pinned) => {
+      return Boolean(await apply(commands.setNotePinned(id, pinned)));
     },
     importData: async (payload, mode) => {
       try {

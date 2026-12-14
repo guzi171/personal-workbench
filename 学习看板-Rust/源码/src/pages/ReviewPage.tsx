@@ -69,6 +69,31 @@ export function ReviewPage({
     () => buildDailyAggregates(data.sessions, bounds, data.subjects),
     [bounds, data.sessions, data.subjects],
   );
+  const subjectBreakdown = useMemo(() => {
+    const totals = new Map<string, number>();
+    for (const day of days) {
+      for (const [subjectId, minutes] of Object.entries(day.bySubject)) {
+        if (minutes > 0) {
+          totals.set(subjectId, (totals.get(subjectId) ?? 0) + minutes);
+        }
+      }
+    }
+    const subjectMap = new Map(data.subjects.map((subject) => [subject.id, subject]));
+    const sum = Array.from(totals.values()).reduce((acc, value) => acc + value, 0);
+    if (sum <= 0) return [];
+    return Array.from(totals.entries())
+      .map(([id, minutes]) => {
+        const subject = subjectMap.get(id);
+        return {
+          id,
+          name: subject?.name ?? '已删除内容',
+          color: subject?.color ?? '#94a3b8',
+          minutes,
+          percent: Math.round((minutes / sum) * 1000) / 10,
+        };
+      })
+      .sort((a, b) => b.minutes - a.minutes);
+  }, [days, data.subjects]);
   const stats = useMemo(
     () => getRangeStats(data.sessions, bounds),
     [bounds, data.sessions],
@@ -194,6 +219,48 @@ export function ReviewPage({
         </div>
         <RhythmChart days={days} subjects={data.subjects} />
       </section>
+
+      {subjectBreakdown.length > 0 ? (
+        <section className="wb-panel review-breakdown" aria-labelledby="breakdown-title">
+          <div className="wb-panel-head">
+            <h2 className="wb-panel-title" id="breakdown-title">
+              内容分布
+            </h2>
+            <span className="wb-text-btn">{subjectBreakdown.length} 项内容</span>
+          </div>
+          <div className="breakdown-bar" role="img" aria-label="各学习内容时长占比">
+            {subjectBreakdown.map((item) => (
+              <span
+                key={item.id}
+                className="breakdown-seg"
+                style={{
+                  width: `${Math.max(item.percent, 1.2)}%`,
+                  backgroundColor: item.color,
+                }}
+                title={`${item.name} · ${formatMinutesCN(item.minutes)} (${item.percent}%)`}
+              />
+            ))}
+          </div>
+          <div className="breakdown-list">
+            {subjectBreakdown.map((item) => (
+              <div key={item.id} className="breakdown-row">
+                <span className="breakdown-name">
+                  <span
+                    className="dot"
+                    style={{ backgroundColor: item.color }}
+                    aria-hidden="true"
+                  />
+                  <span>{item.name}</span>
+                </span>
+                <span className="breakdown-val">
+                  <strong>{formatMinutesCN(item.minutes)}</strong>
+                  <small>{item.percent}%</small>
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
 
       <section className="wb-panel review-heat" aria-label="专注热力">
         <Heatmap cells={heatCells} />

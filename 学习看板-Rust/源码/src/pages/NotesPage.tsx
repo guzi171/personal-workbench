@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { Check, NotebookPen, Pencil, Trash2, X } from 'lucide-react';
+import { Check, NotebookPen, Pencil, Pin, Search, Trash2, X } from 'lucide-react';
 import type { StudyDataApi } from '../data/store';
 import type { StudyNote } from '../types';
 import { formatDateCN, formatTimeHM } from '../lib/format';
@@ -22,15 +22,34 @@ interface NotesPageProps {
 export function NotesPage({ data, drafts }: NotesPageProps) {
   const { draft, setDraft, editingId, setEditingId, editDraft, setEditDraft, busy, setBusy, error, setError } = drafts;
   const [deleteId, setDeleteId] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
-  const notes = useMemo(
-    () =>
-      [...data.notes].sort(
-        (a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0),
-      ),
-    [data.notes],
-  );
+  const normalizedQuery = query.trim().toLowerCase();
+
+  const notes = useMemo(() => {
+    const filtered = normalizedQuery
+      ? data.notes.filter((note) =>
+          note.content.toLowerCase().includes(normalizedQuery),
+        )
+      : data.notes;
+    return [...filtered].sort((a, b) => {
+      const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
+      if (pinDiff !== 0) return pinDiff;
+      return (b.createdAt ?? 0) - (a.createdAt ?? 0);
+    });
+  }, [data.notes, normalizedQuery]);
+
+  const togglePin = async (note: StudyNote) => {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    const ok = await data.setNotePinned(note.id, !note.pinned);
+    setBusy(false);
+    if (!ok) {
+      setError('置顶状态更新失败，请查看顶部错误提示。');
+    }
+  };
 
   const save = async () => {
     if (busy) return;
@@ -141,14 +160,46 @@ export function NotesPage({ data, drafts }: NotesPageProps) {
       </section>
 
       <div className="notes-list-head">
-        <h2>全部记录</h2>
-        <span>{notes.length} 条</span>
+        <div className="notes-list-title">
+          <h2>全部记录</h2>
+          <span>
+            {normalizedQuery
+              ? `匹配 ${notes.length} / ${data.notes.length} 条`
+              : `${data.notes.length} 条`}
+          </span>
+        </div>
+        {data.notes.length > 0 ? (
+          <div className="notes-search">
+            <Search size={14} aria-hidden="true" />
+            <input
+              type="search"
+              value={query}
+              placeholder="搜索记录关键词…"
+              aria-label="搜索记录"
+              onChange={(event) => setQuery(event.target.value)}
+            />
+            {query ? (
+              <button
+                type="button"
+                className="notes-search-clear"
+                aria-label="清空搜索"
+                onClick={() => setQuery('')}
+              >
+                <X size={13} aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
+        ) : null}
       </div>
 
       {notes.length === 0 ? (
         <div className="wb-empty notes-empty">
-          <strong>还没有记录</strong>
-          <span>偶尔写一句，之后回看会很有用。</span>
+          <strong>{normalizedQuery ? '没有匹配的记录' : '还没有记录'}</strong>
+          <span>
+            {normalizedQuery
+              ? '换个关键词试试，或清空搜索查看全部记录。'
+              : '偶尔写一句，之后回看会很有用。'}
+          </span>
         </div>
       ) : (
         <div className="notes-list">
@@ -156,11 +207,22 @@ export function NotesPage({ data, drafts }: NotesPageProps) {
             const createdAt = note.createdAt ?? note.updatedAt ?? 0;
             const editing = editingId === note.id;
             return (
-              <article key={note.id} className="note-card">
+              <article
+                key={note.id}
+                className={`note-card${note.pinned ? ' is-pinned' : ''}`}
+              >
                 <div className="note-head">
-                  <span className="note-date">
-                    {formatDateCN(createdAt, true)} {formatTimeHM(createdAt)}
-                  </span>
+                  <div className="note-meta">
+                    {note.pinned ? (
+                      <span className="note-pin-badge">
+                        <Pin size={11} aria-hidden="true" />
+                        置顶
+                      </span>
+                    ) : null}
+                    <span className="note-date">
+                      {formatDateCN(createdAt, true)} {formatTimeHM(createdAt)}
+                    </span>
+                  </div>
                   <div className="note-actions">
                     {editing ? (
                       <>
@@ -190,6 +252,16 @@ export function NotesPage({ data, drafts }: NotesPageProps) {
                       </>
                     ) : (
                       <>
+                        <button
+                          type="button"
+                          className={`mini-button${note.pinned ? ' is-active' : ''}`}
+                          aria-label={note.pinned ? '取消置顶' : '置顶记录'}
+                          disabled={busy}
+                          title={note.pinned ? '取消置顶' : '置顶'}
+                          onClick={() => void togglePin(note)}
+                        >
+                          <Pin size={14} aria-hidden="true" />
+                        </button>
                         <button
                           type="button"
                           className="mini-button"

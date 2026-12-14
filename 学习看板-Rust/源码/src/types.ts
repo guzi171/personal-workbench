@@ -34,6 +34,7 @@ export interface StudyNote {
   content: string;
   createdAt?: number;
   updatedAt?: number;
+  pinned?: boolean;
 }
 
 export type TaskStatus = 'todo' | 'doing' | 'done';

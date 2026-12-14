@@ -710,6 +710,7 @@ impl AppStore {
                 content,
                 created_at: now,
                 updated_at: now,
+                pinned: false,
             });
             Ok(())
         })?;
@@ -738,6 +739,19 @@ impl AppStore {
             if data.notes.len() == before {
                 return Err("记录不存在。".into());
             }
+            Ok(())
+        })?;
+        Ok(self.view())
+    }
+
+    pub fn set_note_pinned(&self, id: &str, pinned: bool) -> Result<AppView, String> {
+        self.mutate(|data| {
+            let note = data
+                .notes
+                .iter_mut()
+                .find(|note| note.id == id)
+                .ok_or_else(|| "记录不存在。".to_string())?;
+            note.pinned = pinned;
             Ok(())
         })?;
         Ok(self.view())
