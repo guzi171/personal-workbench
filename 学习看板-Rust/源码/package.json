@@ -1,0 +1,38 @@
+{
+  "name": "study-dashboard",
+  "private": true,
+  "version": "1.16.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "prebuild": "node --test tests/version.test.mjs",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "node --test tests/*.test.ts tests/version.test.mjs",
+    "test:rust": "node tests/run-rust-tests.mjs",
+    "typecheck": "tsc --noEmit",
+    "tauri": "tauri",
+    "desktop": "tauri dev --config src-tauri/tauri.dev.conf.json",
+    "desktop:build": "tauri build",
+    "desktop:build:clean": "tauri build && node scripts/clean-build-artifacts.mjs --debug-only --prune-bundles",
+    "clean:cache": "node scripts/clean-build-artifacts.mjs --debug-only --prune-bundles",
+    "clean:all": "node scripts/clean-build-artifacts.mjs --all-target --prune-bundles"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.12.5",
+    "@tauri-apps/plugin-dialog": "^2.8.4",
+    "lucide-react": "^0.468.0",
+    "pinyin-pro": "^3.29.5",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.12.6",
+    "@tauri-apps/cli-win32-x64-msvc": "^2.12.6",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "~5.6.2",
+    "vite": "^5.4.11"
+  }
+}
