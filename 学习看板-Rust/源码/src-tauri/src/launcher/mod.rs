@@ -856,7 +856,14 @@ pub fn import_scanned_shortcuts(
     state: State<'_, LauncherState>,
 ) -> Result<ImportSummary, String> {
     let shortcuts = scan_shortcuts();
-    let added = state.edit(|store| Ok(import_shortcuts(store, shortcuts)))?;
+    let (pruned, added) = state.edit(|store| {
+        let pruned = prune_missing_items(store);
+        let added = import_shortcuts(store, shortcuts);
+        Ok((pruned, added))
+    })?;
+    if pruned > 0 {
+        state.icons_pruned.store(false, Ordering::Relaxed);
+    }
     Ok(ImportSummary { added, view: state.view()? })
 }
 
@@ -908,7 +915,11 @@ fn import_shortcuts(store: &mut LauncherStore, shortcuts: Vec<(String, String)>)
 pub fn organize_launcher_items(
     state: State<'_, LauncherState>,
 ) -> Result<OrganizeSummary, String> {
-    let (removed, classified) = state.edit(|store| Ok(organize_store(store)))?;
+    let (removed, classified) = state.edit(|store| {
+        let missing_removed = prune_missing_items(store);
+        let (store_removed, classified) = organize_store(store);
+        Ok((missing_removed + store_removed, classified))
+    })?;
     if removed > 0 {
         state.icons_pruned.store(false, Ordering::Relaxed);
     }
@@ -917,6 +928,14 @@ pub fn organize_launcher_items(
         classified,
         view: state.view()?,
     })
+}
+
+fn prune_missing_items(store: &mut LauncherStore) -> usize {
+    let before = store.items.len();
+    store
+        .items
+        .retain(|item| !can_preflight_missing(&item.path) || Path::new(&item.path).exists());
+    before - store.items.len()
 }
 
 fn can_preflight_missing(path: &str) -> bool {

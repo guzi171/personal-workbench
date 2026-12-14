@@ -525,3 +525,29 @@ use super::scan::{organize_store, should_skip, suggest_category};
         assert!(!can_preflight_missing("https://claude.ai"));
         assert!(!can_preflight_missing("   "));
     }
+
+    #[test]
+    fn prune_missing_items_removes_dead_links_and_keeps_shell_and_existing() {
+        let dir = tempfile::tempdir().unwrap();
+        let live_exe = dir.path().join("live.exe");
+        fs::write(&live_exe, b"exe").unwrap();
+        let dead_lnk = dir.path().join("dead.lnk");
+
+        let mut store = LauncherStore {
+            version: 1,
+            categories: vec![LauncherCategory { id: "apps".into(), name: "应用".into(), order: 0 }],
+            items: vec![
+                LauncherItem { id: "live".into(), name: "Live".into(), path: live_exe.to_string_lossy().into_owned(), args: String::new(), category_id: "apps".into(), pinned: false, order: 0, last_launched_at: 0 },
+                LauncherItem { id: "dead".into(), name: "Dead".into(), path: dead_lnk.to_string_lossy().into_owned(), args: String::new(), category_id: "apps".into(), pinned: false, order: 1, last_launched_at: 0 },
+                LauncherItem { id: "shell".into(), name: "Claude".into(), path: "shell:AppsFolder\\Claude".into(), args: String::new(), category_id: "apps".into(), pinned: false, order: 2, last_launched_at: 0 },
+            ],
+            imported_jianqi: true,
+            manual_categories: Vec::new(),
+        };
+
+        let removed = prune_missing_items(&mut store);
+        assert_eq!(removed, 1);
+        assert_eq!(store.items.len(), 2);
+        assert!(store.items.iter().any(|item| item.id == "live"));
+        assert!(store.items.iter().any(|item| item.id == "shell"));
+    }
