@@ -291,6 +291,12 @@ export default function App() {
     data.clearIdleNotice();
   }, [data.idleNotice, data.clearIdleNotice]);
 
+  useEffect(() => {
+    if (!idleDialog?.open) return;
+    if (data.timer.status === 'paused') return;
+    setIdleDialog(null);
+  }, [data.timer.status, idleDialog?.open]);
+
   const timerSubject =
     data.subjects.find((subject) => subject.id === data.timer.subjectId) ??
     data.subjects[0];
@@ -511,11 +517,15 @@ export default function App() {
 
   const handleIdleDecision = async (exclude: boolean, message?: string) => {
     if (!idleDialog || timerDialogBusy.current) return;
+    if (data.timer.status !== 'paused') {
+      setIdleDialog(null);
+      return;
+    }
     timerDialogBusy.current = true;
     try {
-      if (!(await data.resumeTimer(exclude ? idleDialog.awayMs : 0))) return;
+      const resumed = await data.resumeTimer(exclude ? idleDialog.awayMs : 0);
       setIdleDialog(null);
-      if (message) showToast(message, 'info');
+      if (resumed && message) showToast(message, 'info');
     } finally {
       timerDialogBusy.current = false;
     }
