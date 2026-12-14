@@ -19,6 +19,8 @@ npm run desktop:build
 - `src-tauri/target/release/bundle/nsis/个人工作台_1.17.0_x64-setup.exe`
 - 发布时同步到根目录 `个人工作台.exe` 和 `安装包/个人工作台_1.17.0_x64-setup.exe`，保留旧版并校验版本和哈希。
 - 远端发布仓库：`https://github.com/guzi171/personal-workbench`（可执行 `npm run publish:release -- --notes "..."` 一键生成 `latest.json` 并发布到 GitHub Releases）。
+- Git 提交规范：遵循 Conventional Commits（`feat:` / `fix:` / `docs:` / `refactor:` / `chore:`），提交信息清晰准确。
+- 本地更新与计时续跑：每次发版同步根目录 `个人工作台.exe` 后，**直接平滑重启本地软件切换到新版本**；重启前等待 `timer-state.json` 写入最新快照以保留当前已计时间，重启后核对 `logs/app.log` 中的新版本号及计时恢复状态，确保计时可无缝续跑。
 - 常规更新按 `v1.1`、`v1.2` 等递增，`v1.9999` 也允许，不因位数进位；仅大版本更新或重构才升 `v2.0`。界面显示 `v1.N`，npm、Cargo、Tauri、锁文件和安装包使用 `1.N.0`。
 
 <!-- codex-project-memory:start -->
