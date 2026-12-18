@@ -29,6 +29,7 @@ interface WorkbenchTitleBarProps {
   title: string;
   dark: boolean;
   timer: TimerState;
+  showTimer?: boolean;
   subjectName?: string;
   countdownMs: number;
   canStart: boolean;
@@ -41,7 +42,7 @@ interface WorkbenchTitleBarProps {
 }
 
 export function WorkbenchTitleBar({
-  title, dark, timer, subjectName, countdownMs, canStart, onFocus, onToggle, onEnd,
+  title, dark, timer, showTimer = true, subjectName, countdownMs, canStart, onFocus, onToggle, onEnd,
   onOpenPalette, onOpenSettings, onWindowError,
 }: WorkbenchTitleBarProps) {
   const [maximized, setMaximized] = useState(false);
@@ -88,26 +89,28 @@ export function WorkbenchTitleBar({
     <header ref={topbarRef} className="wb-topbar" data-window-drag="deep">
       <div className="wb-topbar-copy"><span className="wb-topbar-title">{title}</span></div>
       <span className="wb-topbar-spacer" />
-      <div className="wb-timer-cluster" data-window-drag="false">
-        <div className="wb-current-project" data-status={timer.status}>
-          <span className="wb-status-dot" aria-hidden="true" />
-          {subjectName ? <span className="wb-timer-subject" title={`当前项目：${subjectName}`}>{subjectName}</span> : null}
-        </div>
-        <div className="wb-timer-pill" data-status={timer.status}>
-          <button type="button" className="wb-timer-time" onClick={onFocus} title={countdownMs > 0 ? '倒计时剩余时间，去专注页可调整模式' : '打开专注页'}>
-            {countdownMs > 0 && timer.status !== 'idle' ? <span className="wb-timer-mode">剩余</span> : null}
-            <LiveTime timer={timer} countdownMs={countdownMs > 0 ? countdownMs : null} />
-          </button>
-          <button type="button" className={`wb-round-btn${timer.status === 'running' ? '' : ' wb-round-btn-primary'}`} onClick={onToggle} aria-label={timer.status === 'running' ? '暂停计时' : '开始计时'} disabled={!canStart}>
-            {timer.status === 'running' ? <Pause size={13} aria-hidden="true" /> : <Play size={13} aria-hidden="true" />}
-          </button>
-          {timer.status !== 'idle' ? (
-            <button type="button" className="wb-round-btn" onClick={onEnd} aria-label="结束并保存" title="结束并保存">
-              <Square size={12} aria-hidden="true" />
+      {showTimer ? (
+        <div className="wb-timer-cluster" data-window-drag="false">
+          <div className="wb-current-project" data-status={timer.status}>
+            <span className="wb-status-dot" aria-hidden="true" />
+            {subjectName ? <span className="wb-timer-subject" title={`当前项目：${subjectName}`}>{subjectName}</span> : null}
+          </div>
+          <div className="wb-timer-pill" data-status={timer.status}>
+            <button type="button" className="wb-timer-time" onClick={onFocus} title={countdownMs > 0 ? '倒计时剩余时间，去专注页可调整模式' : '打开专注页'}>
+              {countdownMs > 0 && timer.status !== 'idle' ? <span className="wb-timer-mode">剩余</span> : null}
+              <LiveTime timer={timer} countdownMs={countdownMs > 0 ? countdownMs : null} />
             </button>
-          ) : null}
+            <button type="button" className={`wb-round-btn${timer.status === 'running' ? '' : ' wb-round-btn-primary'}`} onClick={onToggle} aria-label={timer.status === 'running' ? '暂停计时' : '开始计时'} disabled={!canStart}>
+              {timer.status === 'running' ? <Pause size={13} aria-hidden="true" /> : <Play size={13} aria-hidden="true" />}
+            </button>
+            {timer.status !== 'idle' ? (
+              <button type="button" className="wb-round-btn" onClick={onEnd} aria-label="结束并保存" title="结束并保存">
+                <Square size={12} aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
         </div>
-      </div>
+      ) : null}
       <button type="button" className="wb-btn wb-btn-ghost wb-btn-icon" onClick={onOpenPalette} aria-label="打开命令面板" title="命令面板 Ctrl K">
         <Search size={16} aria-hidden="true" />
       </button>

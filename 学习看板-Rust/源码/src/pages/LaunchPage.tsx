@@ -1,20 +1,12 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent } from 'react';
 import {
-  ArrowUpRight,
   ChevronDown,
   Folder,
-  FolderOpen,
   Grid2X2,
   GripVertical,
   List,
-  LoaderCircle,
   Monitor,
-  MoreHorizontal,
-  Pencil,
-  Pin,
-  PinOff,
-  Play,
   Plus,
   RefreshCw,
   ScanSearch,
@@ -24,7 +16,7 @@ import {
   WandSparkles,
   X,
 } from 'lucide-react';
-import { AnchoredMenu } from '../components/AnchoredMenu';
+import { LaunchCard, type LaunchLayout } from './launch/LaunchCard';
 import { CategoryDialog, CategoryManager, LauncherEditor, ModalLayer } from './launch/LaunchDialogs';
 import { isTauri } from '../lib/desktop';
 import type { ToastTone } from '../types';
@@ -74,8 +66,6 @@ interface EditorState {
   item: LauncherItem | null;
   categoryId: string;
 }
-
-type LaunchLayout = 'grid' | 'list';
 
 const NO_CATEGORY = '';
 const LAYOUT_KEY = 'study-board:launcher-layout';
@@ -134,20 +124,24 @@ export function LaunchPage({
 
   const categories = state?.categories ?? [];
   const items = state?.items ?? [];
-  const pinnedCount = items.filter((item) => item.pinned).length;
+  const pinnedCount = useMemo(() => items.filter((item) => item.pinned).length, [items]);
   const categoryCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const item of items) counts.set(item.categoryId, (counts.get(item.categoryId) ?? 0) + 1);
     return counts;
   }, [items]);
-  const categoryLabel = categories.find((entry) => entry.id === category)?.name ?? '全部应用';
+  const categoryNames = useMemo(
+    () => new Map(categories.map((entry) => [entry.id, entry.name] as const)),
+    [categories],
+  );
+  const categoryLabel = categoryNames.get(category) ?? '全部应用';
 
   const orderedItems = useMemo(() => sortLauncherItems(items, categories), [categories, items]);
   const filtered = useMemo(
     () => filterLauncherItems(orderedItems, categories, query, category),
     [categories, category, orderedItems, query],
   );
-  const runningCount = filtered.filter((item) => item.running).length;
+  const runningCount = useMemo(() => filtered.filter((item) => item.running).length, [filtered]);
 
   const { displayItems: groupedItems, members } = useMemo(() => groupLauncherItems(filtered, query), [filtered, query]);
   const manualCategories = state?.manualCategories ?? [];
@@ -247,51 +241,168 @@ export function LaunchPage({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  const apply = (next: LauncherState) => onApply(next);
+  const apply = useCallback((next: LauncherState) => onApply(next), [onApply]);
 
-  const openItem = async (item: LauncherItem) => {
-    if (launchingId) return;
-    setLaunchingId(item.id);
-    try {
-      await onLaunch(item);
-    } finally {
-      setLaunchingId(null);
-    }
-  };
+  const openItem = useCallback(
+    async (item: LauncherItem) => {
+      if (launchingId) return;
+      setLaunchingId(item.id);
+      try {
+        await onLaunch(item);
+      } finally {
+        setLaunchingId(null);
+      }
+    },
+    [launchingId, onLaunch],
+  );
 
-  const openMenu = (id: string) => {
+  const openMenu = useCallback((id: string) => {
     menuAnchor.current = moreRefs.current[id];
     setActiveItemId(id);
     setMenuId(id);
-  };
+  }, []);
 
   const closeMenu = useCallback((restoreFocus = false) => {
     setMenuId(null);
     if (restoreFocus) menuAnchor.current?.focus({ preventScroll: true });
   }, []);
 
-  const handleGridKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, item: LauncherItem) => {
-    if (layout !== 'grid' || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
-    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
-    const current = itemRefs.current[item.id];
-    if (!current) return;
-    const currentRect = current.getBoundingClientRect();
-    const candidates = displayItems.flatMap((candidate, index) => {
-      if (candidate.id === item.id) return [];
-      const element = itemRefs.current[candidate.id];
-      if (!element || element.getClientRects().length === 0) return [];
-      const rect = element.getBoundingClientRect();
-      return [{ index, rect }];
-    });
-    const targetIndex = findSpatialTarget(currentRect, candidates, event.key as 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown');
-    if (targetIndex === null) return;
-    const target = displayItems[targetIndex];
-    if (!target) return;
-    event.preventDefault();
-    setActiveItemId(target.id);
-    itemRefs.current[target.id]?.focus({ preventScroll: true });
-    itemRefs.current[target.id]?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  };
+  const registerItemRef = useCallback((id: string, node: HTMLButtonElement | null) => {
+    itemRefs.current[id] = node;
+  }, []);
+
+  const registerMoreRef = useCallback((id: string, node: HTMLButtonElement | null) => {
+    moreRefs.current[id] = node;
+  }, []);
+
+  const openFolderFiltered = useCallback(() => setFolderSource('filtered'), []);
+
+  const handleEditItem = useCallback((item: LauncherItem) => {
+    setEditor({ item, categoryId: item.categoryId });
+  }, []);
+
+  const handleOpenItemCard = useCallback((item: LauncherItem) => {
+    void openItem(item);
+  }, [openItem]);
+
+  const movableItem = useCallback(
+    (item: LauncherDisplayItem) => !item.groupCount && !item.pinned && !item.running,
+    [],
+  );
+
+  const persistOrder = useCallback(
+    async (categoryId: string, ids: string[]) => {
+      try {
+        apply(await reorderLauncherItems(categoryId, ids));
+        setCategoryAnnouncement('已调整应用顺序');
+      } catch (error) {
+        onNotify(typeof error === 'string' ? error : '调整顺序失败', 'error');
+      }
+    },
+    [apply, onNotify],
+  );
+
+  const moveItem = useCallback(
+    async (item: LauncherItem, targetId: string, after: boolean) => {
+      const section = sections.find((entry) => entry.items.some((candidate) => candidate.id === item.id));
+      if (!section || section.key === 'pinned' || section.key === 'running') return;
+      const block = section.items.filter((candidate) => !candidate.groupCount);
+      if (!block.some((candidate) => candidate.id === targetId)) return;
+      const moved = block.filter((candidate) => candidate.id !== item.id);
+      const targetIndex = moved.findIndex((candidate) => candidate.id === targetId);
+      if (targetIndex === -1) return;
+      moved.splice(targetIndex + (after ? 1 : 0), 0, item);
+      const categoryIds = displayItems
+        .filter((candidate) => candidate.categoryId === item.categoryId && !candidate.groupCount)
+        .map((candidate) => candidate.id);
+      const leading = categoryIds.filter((id) => !moved.some((candidate) => candidate.id === id));
+      await persistOrder(item.categoryId, [...leading, ...moved.map((candidate) => candidate.id)]);
+    },
+    [displayItems, persistOrder, sections],
+  );
+
+  const handleGridKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLButtonElement>, item: LauncherItem) => {
+      if (layout !== 'grid' || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
+      const current = itemRefs.current[item.id];
+      if (!current) return;
+      const currentRect = current.getBoundingClientRect();
+      const candidates = displayItems.flatMap((candidate, index) => {
+        if (candidate.id === item.id) return [];
+        const element = itemRefs.current[candidate.id];
+        if (!element || element.getClientRects().length === 0) return [];
+        const rect = element.getBoundingClientRect();
+        return [{ index, rect }];
+      });
+      const targetIndex = findSpatialTarget(
+        currentRect,
+        candidates,
+        event.key as 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown',
+      );
+      if (targetIndex === null) return;
+      const target = displayItems[targetIndex];
+      if (!target) return;
+      event.preventDefault();
+      setActiveItemId(target.id);
+      itemRefs.current[target.id]?.focus({ preventScroll: true });
+      itemRefs.current[target.id]?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    },
+    [displayItems, layout],
+  );
+
+  const handleItemKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLButtonElement>, item: LauncherDisplayItem) => {
+      if (event.altKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+        if (!movableItem(item)) return;
+        const section = sections.find((entry) => entry.items.some((candidate) => candidate.id === item.id));
+        const block = section?.items.filter((candidate) => !candidate.groupCount) ?? [];
+        const index = block.findIndex((candidate) => candidate.id === item.id);
+        const neighbor = block[index + (event.key === 'ArrowRight' ? 1 : -1)];
+        if (!neighbor) return;
+        event.preventDefault();
+        void moveItem(item, neighbor.id, event.key === 'ArrowRight');
+        return;
+      }
+      handleGridKeyDown(event, item);
+    },
+    [handleGridKeyDown, movableItem, moveItem, sections],
+  );
+
+  const handleDragStartItem = useCallback((id: string) => {
+    setDragItemId(id);
+  }, []);
+
+  const handleDragEndItem = useCallback(() => {
+    setDragItemId(null);
+    setDropTarget(null);
+  }, []);
+
+  const handleDragOverItem = useCallback(
+    (id: string, after: boolean) => {
+      if (!dragItemId || dragItemId === id) return;
+      setDropTarget((current) =>
+        current?.id === id && current.after === after ? current : { id, after },
+      );
+    },
+    [dragItemId],
+  );
+
+  const handleDragLeaveItem = useCallback((id: string) => {
+    setDropTarget((current) => (current?.id === id ? null : current));
+  }, []);
+
+  const handleDropItem = useCallback(
+    (transferId: string, targetId: string) => {
+      const sourceId = dragItemId ?? transferId;
+      const source = displayItems.find((candidate) => candidate.id === sourceId);
+      const after = dropTarget?.id === targetId ? dropTarget.after : true;
+      setDragItemId(null);
+      setDropTarget(null);
+      if (source && source.id !== targetId) void moveItem(source, targetId, after);
+    },
+    [displayItems, dragItemId, dropTarget, moveItem],
+  );
 
   const handleToggleDesktop = async () => {
     setBusy(true);
@@ -340,15 +451,22 @@ export function LaunchPage({
     }
   };
 
-  const handlePin = async (item: LauncherItem) => {
-    closeMenu(true);
-    try {
-      apply(await setLauncherPin(item.id, !item.pinned));
-      onNotify(item.pinned ? '已取消置顶' : '已置顶', 'success');
-    } catch (error) {
-      onNotify(typeof error === 'string' ? error : '操作失败', 'error');
-    }
-  };
+  const handlePin = useCallback(
+    async (item: LauncherItem) => {
+      closeMenu(true);
+      try {
+        apply(await setLauncherPin(item.id, !item.pinned));
+        onNotify(item.pinned ? '已取消置顶' : '已置顶', 'success');
+      } catch (error) {
+        onNotify(typeof error === 'string' ? error : '操作失败', 'error');
+      }
+    },
+    [apply, closeMenu, onNotify],
+  );
+
+  const handlePinCard = useCallback((item: LauncherItem) => {
+    void handlePin(item);
+  }, [handlePin]);
 
   const handleSave = async (input: { name: string; path: string; args: string; categoryId: string }) => {
     if (!editor) return;
@@ -375,7 +493,7 @@ export function LaunchPage({
       setOrganizeOpen(false);
       onNotify(
         result.removed > 0 || result.classified > 0
-          ? `已移除 ${result.removed} 个系统项，自动分类 ${result.classified} 个应用`
+          ? `已移除 ${result.removed} 个系统/失效项，自动分类 ${result.classified} 个应用`
           : '当前无需整理，系统项和分类都已处理',
         result.removed > 0 || result.classified > 0 ? 'success' : 'info',
       );
@@ -452,177 +570,6 @@ export function LaunchPage({
     }
   };
 
-  const movableItem = (item: LauncherDisplayItem) => !item.groupCount && !item.pinned && !item.running;
-
-  const persistOrder = async (categoryId: string, ids: string[]) => {
-    try {
-      apply(await reorderLauncherItems(categoryId, ids));
-      setCategoryAnnouncement('已调整应用顺序');
-    } catch (error) {
-      onNotify(typeof error === 'string' ? error : '调整顺序失败', 'error');
-    }
-  };
-
-  const moveItem = async (item: LauncherItem, targetId: string, after: boolean) => {
-    const section = sections.find((entry) => entry.items.some((candidate) => candidate.id === item.id));
-    if (!section || section.key === 'pinned' || section.key === 'running') return;
-    const block = section.items.filter((candidate) => !candidate.groupCount);
-    if (!block.some((candidate) => candidate.id === targetId)) return;
-    const moved = block.filter((candidate) => candidate.id !== item.id);
-    const targetIndex = moved.findIndex((candidate) => candidate.id === targetId);
-    if (targetIndex === -1) return;
-    moved.splice(targetIndex + (after ? 1 : 0), 0, item);
-    const categoryIds = displayItems
-      .filter((candidate) => candidate.categoryId === item.categoryId && !candidate.groupCount)
-      .map((candidate) => candidate.id);
-    const leading = categoryIds.filter((id) => !moved.some((candidate) => candidate.id === id));
-    await persistOrder(item.categoryId, [...leading, ...moved.map((candidate) => candidate.id)]);
-  };
-
-  const renderCard = (item: LauncherDisplayItem) => {
-    const categoryName = categories.find((entry) => entry.id === item.categoryId)?.name ?? '未分类';
-    const active = activeItemId === item.id;
-    return (
-      <article
-        className={`launch-item-wrap${item.groupCount ? ' launch-group-wrap' : ''}`}
-        role={layout === 'grid' ? 'row' : 'listitem'}
-        draggable={movableItem(item)}
-        data-drop-target={dropTarget?.id === item.id ? (dropTarget.after ? 'after' : 'before') : undefined}
-        onDragStart={(event) => {
-          if (!movableItem(item)) {
-            event.preventDefault();
-            return;
-          }
-          event.dataTransfer.setData('text/plain', item.id);
-          event.dataTransfer.effectAllowed = 'move';
-          setDragItemId(item.id);
-        }}
-        onDragEnd={() => {
-          setDragItemId(null);
-          setDropTarget(null);
-        }}
-        onDragOver={(event) => {
-          if (!dragItemId || dragItemId === item.id || !movableItem(item)) return;
-          event.preventDefault();
-          event.dataTransfer.dropEffect = 'move';
-          const rect = event.currentTarget.getBoundingClientRect();
-          const after = layout === 'grid'
-            ? event.clientX > rect.left + rect.width / 2
-            : event.clientY > rect.top + rect.height / 2;
-          if (dropTarget?.id !== item.id || dropTarget.after !== after) setDropTarget({ id: item.id, after });
-        }}
-        onDragLeave={() => setDropTarget((current) => (current?.id === item.id ? null : current))}
-        onDrop={(event) => {
-          event.preventDefault();
-          const sourceId = dragItemId ?? event.dataTransfer.getData('text/plain');
-          const source = displayItems.find((candidate) => candidate.id === sourceId);
-          const after = dropTarget?.id === item.id ? dropTarget.after : true;
-          setDragItemId(null);
-          setDropTarget(null);
-          if (source && source.id !== item.id) void moveItem(source, item.id, after);
-        }}
-      >
-        <button
-          ref={(node) => { itemRefs.current[item.id] = node; }}
-          type="button"
-          className="launch-item"
-          role={layout === 'grid' ? 'gridcell' : undefined}
-          tabIndex={layout === 'grid' ? (active ? 0 : -1) : 0}
-          onClick={() => {
-            if (item.groupCount) {
-              setFolderSource('filtered');
-              return;
-            }
-            void openItem(item);
-          }}
-          onFocus={() => setActiveItemId(item.id)}
-          onKeyDown={(event) => {
-          if (event.altKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
-            if (!movableItem(item)) return;
-            const section = sections.find((entry) => entry.items.some((candidate) => candidate.id === item.id));
-            const block = section?.items.filter((candidate) => !candidate.groupCount) ?? [];
-            const index = block.findIndex((candidate) => candidate.id === item.id);
-            const neighbor = block[index + (event.key === 'ArrowRight' ? 1 : -1)];
-            if (!neighbor) return;
-            event.preventDefault();
-            void moveItem(item, neighbor.id, event.key === 'ArrowRight');
-            return;
-          }
-          handleGridKeyDown(event, item);
-        }}
-          onContextMenu={(event) => {
-            event.preventDefault();
-            if (!item.groupCount) openMenu(item.id);
-          }}
-          title={item.groupCount ? `${item.name} · ${item.groupCount} 个应用` : `${item.name}\n${item.path}${item.args ? `\n${item.args}` : ''}`}
-          aria-label={item.groupCount ? `打开${item.name}分组，${item.groupCount} 个应用` : `打开${item.name}，${categoryName}${item.pinned ? '，已置顶' : ''}${item.running ? '，正在运行' : ''}`}
-          aria-busy={launchingId === item.id}
-        >
-          <span className={`launch-icon${item.icon ? ' has-icon' : ''}`} style={launcherTileStyle(item.name)} aria-hidden="true">
-            {item.icon ? <img src={item.icon} alt="" width="52" height="52" /> : launcherInitial(item.name)}
-            {item.groupCount ? <span className="launch-group-count">{item.groupCount}</span> : null}
-            {item.running ? <span className="launch-running-dot" title="正在运行" aria-hidden="true" /> : null}
-          </span>
-          <span className="launch-copy">
-            <span className="launch-name-line">
-              <span className="launch-name">{item.name}</span>
-              {item.pinned ? <Pin className="launch-pin" size={11} fill="currentColor" aria-hidden="true" /> : null}
-            </span>
-            <span className="launch-path">{item.groupCount ? `${item.groupCount} 个应用` : categoryName}</span>
-          </span>
-          {layout === 'list' ? <span className="launch-list-path">{item.path}</span> : null}
-          <span className="launch-open" aria-hidden="true">
-            {item.groupCount ? (
-              <FolderOpen size={15} />
-            ) : launchingId === item.id ? (
-              <LoaderCircle className="launch-spin" size={15} />
-            ) : (
-              <ArrowUpRight size={15} />
-            )}
-          </span>
-        </button>
-        {item.groupCount ? null : (
-          <>
-            <button
-              ref={(node) => { moreRefs.current[item.id] = node; }}
-              type="button"
-              className="launch-more"
-              aria-label={`管理${item.name}`}
-              aria-haspopup="menu"
-              aria-expanded={menuId === item.id}
-              title="管理"
-              onPointerDown={(event) => event.stopPropagation()}
-              onKeyDown={(event) => {
-                if (event.key === 'ArrowDown') {
-                  event.preventDefault();
-                  openMenu(item.id);
-                }
-              }}
-              onClick={(event) => {
-                event.stopPropagation();
-                if (menuId === item.id) closeMenu();
-                else openMenu(item.id);
-              }}
-            >
-              <MoreHorizontal size={16} aria-hidden="true" />
-            </button>
-            {menuId === item.id ? (
-              <AnchoredMenu anchorRef={menuAnchor} align="end" className="launch-menu" label={`管理${item.name}`} onClose={closeMenu}>
-                <button type="button" role="menuitem" tabIndex={-1} onClick={() => { closeMenu(true); void openItem(item); }}><Play size={13} />打开</button>
-                <button type="button" role="menuitem" tabIndex={-1} onClick={() => { closeMenu(true); setEditor({ item, categoryId: item.categoryId }); }}><Pencil size={13} />编辑</button>
-                <button type="button" role="menuitem" tabIndex={-1} onClick={() => void handlePin(item)}>
-                  {item.pinned ? <PinOff size={13} /> : <Pin size={13} />}{item.pinned ? '取消置顶' : '置顶'}
-                </button>
-                <span className="launch-menu-separator" role="separator" />
-                <button type="button" role="menuitem" tabIndex={-1} className="danger" onClick={() => { closeMenu(true); setDeleting(item); }}><Trash2 size={13} />删除</button>
-              </AnchoredMenu>
-            ) : null}
-          </>
-        )}
-      </article>
-    );
-  };
-
   return (
     <div className="wb-page launch-page">
       <div ref={stickyRef} className="launch-sticky">
@@ -694,119 +641,119 @@ export function LaunchPage({
           </div>
         </header>
 
-      <div className="launch-toolbar">
-        <div className="launch-tools">
-          <div className="wb-search launch-search">
-            <Search size={17} aria-hidden="true" />
-            <input
-              ref={searchRef}
-              type="search"
-              value={query}
-              placeholder="搜索应用、分类或拼音"
-              aria-label="搜索快捷方式"
-              onChange={(event) => setQuery(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Escape' && query) {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  setQuery('');
-                } else if (event.key === 'ArrowDown' && displayItems.length) {
-                  event.preventDefault();
-                  itemRefs.current[displayItems[0].id]?.focus();
-                }
-              }}
-            />
-            {query ? (
-              <button type="button" className="launch-search-clear" onClick={() => { setQuery(''); searchRef.current?.focus(); }} aria-label="清空搜索"><X size={13} /></button>
-            ) : <kbd title="按 / 快速搜索">/</kbd>}
+        <div className="launch-toolbar">
+          <div className="launch-tools">
+            <div className="wb-search launch-search">
+              <Search size={17} aria-hidden="true" />
+              <input
+                ref={searchRef}
+                type="search"
+                value={query}
+                placeholder="搜索应用、分类或拼音"
+                aria-label="搜索快捷方式"
+                onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape' && query) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setQuery('');
+                  } else if (event.key === 'ArrowDown' && displayItems.length) {
+                    event.preventDefault();
+                    itemRefs.current[displayItems[0].id]?.focus();
+                  }
+                }}
+              />
+              {query ? (
+                <button type="button" className="launch-search-clear" onClick={() => { setQuery(''); searchRef.current?.focus(); }} aria-label="清空搜索"><X size={13} /></button>
+              ) : <kbd title="按 / 快速搜索">/</kbd>}
+            </div>
+            <div className="launch-layout" role="group" aria-label="显示方式">
+              <button type="button" aria-pressed={layout === 'grid'} onClick={() => setLayout('grid')} title="卡片视图" aria-label="卡片视图"><Grid2X2 size={16} /></button>
+              <button type="button" aria-pressed={layout === 'list'} onClick={() => setLayout('list')} title="列表视图" aria-label="列表视图"><List size={17} /></button>
+            </div>
           </div>
-          <div className="launch-layout" role="group" aria-label="显示方式">
-            <button type="button" aria-pressed={layout === 'grid'} onClick={() => setLayout('grid')} title="卡片视图" aria-label="卡片视图"><Grid2X2 size={16} /></button>
-            <button type="button" aria-pressed={layout === 'list'} onClick={() => setLayout('list')} title="列表视图" aria-label="列表视图"><List size={17} /></button>
-          </div>
-        </div>
-        <div
-          className="launch-cats"
-          role="group"
-          aria-label="应用分类"
-          onDragOver={(event) => {
-            if (dragCategoryId && event.target === event.currentTarget) event.preventDefault();
-          }}
-          onDrop={(event) => {
-            if (event.target !== event.currentTarget) return;
-            event.preventDefault();
-            const id = dragCategoryId ?? event.dataTransfer.getData('text/plain');
-            if (id) void handleMoveCategory(id);
-          }}
-        >
-          <button type="button" className="wb-chip" aria-pressed={category === 'all'} onClick={() => setCategory('all')}>
-            全部
-          </button>
-          {!hasJLinkCategory && allJLinkItems.length >= 2 ? (
-            <button
-              type="button"
-              className="wb-chip launch-family-chip"
-              aria-pressed={folderSource === 'all'}
-              onClick={() => setFolderSource('all')}
-              title="打开 J-Link 工具分组"
-            >
-              J-Link<span>{allJLinkItems.length}</span>
+          <div
+            className="launch-cats"
+            role="group"
+            aria-label="应用分类"
+            onDragOver={(event) => {
+              if (dragCategoryId && event.target === event.currentTarget) event.preventDefault();
+            }}
+            onDrop={(event) => {
+              if (event.target !== event.currentTarget) return;
+              event.preventDefault();
+              const id = dragCategoryId ?? event.dataTransfer.getData('text/plain');
+              if (id) void handleMoveCategory(id);
+            }}
+          >
+            <button type="button" className="wb-chip" aria-pressed={category === 'all'} onClick={() => setCategory('all')}>
+              全部
             </button>
-          ) : null}
-          {categories.map((entry, index) => (
-            <button
-              key={entry.id}
-              type="button"
-              className="wb-chip launch-category-chip"
-              aria-pressed={category === entry.id}
-              data-dragging={dragCategoryId === entry.id}
-              data-drop-target={dropCategoryId === entry.id && dragCategoryId !== entry.id}
-              title={`${entry.name}：拖动左侧手柄排序，或按 Alt + 左右方向键`}
-              onClick={() => setCategory(entry.id)}
-              onKeyDown={(event) => {
-                if (!event.altKey || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return;
-                const direction = event.key === 'ArrowLeft' ? -1 : 1;
-                const destination = index + direction;
-                if (destination < 0 || destination >= categories.length) return;
-                event.preventDefault();
-                const target = direction < 0 ? categories[destination]?.id : categories[index + 2]?.id;
-                void handleMoveCategory(entry.id, target);
-              }}
-              onDragOver={(event) => {
-                if (!dragCategoryId || dragCategoryId === entry.id) return;
-                event.preventDefault();
-                event.dataTransfer.dropEffect = 'move';
-                setDropCategoryId(entry.id);
-              }}
-              onDragLeave={() => setDropCategoryId((current) => current === entry.id ? null : current)}
-              onDrop={(event) => {
-                event.preventDefault();
-                const id = dragCategoryId ?? event.dataTransfer.getData('text/plain');
-                if (id) void handleMoveCategory(id, entry.id);
-              }}
-            >
-              <span
-                className="launch-drag-handle"
-                draggable
-                aria-hidden="true"
-                onDragStart={(event) => {
-                  event.dataTransfer.setData('text/plain', entry.id);
-                  event.dataTransfer.effectAllowed = 'move';
-                  setDragCategoryId(entry.id);
-                }}
-                onDragEnd={() => {
-                  setDragCategoryId(null);
-                  setDropCategoryId(null);
-                }}
-                onClick={(event) => event.preventDefault()}
+            {!hasJLinkCategory && allJLinkItems.length >= 2 ? (
+              <button
+                type="button"
+                className="wb-chip launch-family-chip"
+                aria-pressed={folderSource === 'all'}
+                onClick={() => setFolderSource('all')}
+                title="打开 J-Link 工具分组"
               >
-                <GripVertical size={11} />
-              </span>
-              {entry.name}<span>{categoryCounts.get(entry.id) ?? 0}</span>
-            </button>
-          ))}
+                J-Link<span>{allJLinkItems.length}</span>
+              </button>
+            ) : null}
+            {categories.map((entry, index) => (
+              <button
+                key={entry.id}
+                type="button"
+                className="wb-chip launch-category-chip"
+                aria-pressed={category === entry.id}
+                data-dragging={dragCategoryId === entry.id}
+                data-drop-target={dropCategoryId === entry.id && dragCategoryId !== entry.id}
+                title={`${entry.name}：拖动左侧手柄排序，或按 Alt + 左右方向键`}
+                onClick={() => setCategory(entry.id)}
+                onKeyDown={(event) => {
+                  if (!event.altKey || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return;
+                  const direction = event.key === 'ArrowLeft' ? -1 : 1;
+                  const destination = index + direction;
+                  if (destination < 0 || destination >= categories.length) return;
+                  event.preventDefault();
+                  const target = direction < 0 ? categories[destination]?.id : categories[index + 2]?.id;
+                  void handleMoveCategory(entry.id, target);
+                }}
+                onDragOver={(event) => {
+                  if (!dragCategoryId || dragCategoryId === entry.id) return;
+                  event.preventDefault();
+                  event.dataTransfer.dropEffect = 'move';
+                  setDropCategoryId(entry.id);
+                }}
+                onDragLeave={() => setDropCategoryId((current) => current === entry.id ? null : current)}
+                onDrop={(event) => {
+                  event.preventDefault();
+                  const id = dragCategoryId ?? event.dataTransfer.getData('text/plain');
+                  if (id) void handleMoveCategory(id, entry.id);
+                }}
+              >
+                <span
+                  className="launch-drag-handle"
+                  draggable
+                  aria-hidden="true"
+                  onDragStart={(event) => {
+                    event.dataTransfer.setData('text/plain', entry.id);
+                    event.dataTransfer.effectAllowed = 'move';
+                    setDragCategoryId(entry.id);
+                  }}
+                  onDragEnd={() => {
+                    setDragCategoryId(null);
+                    setDropCategoryId(null);
+                  }}
+                  onClick={(event) => event.preventDefault()}
+                >
+                  <GripVertical size={11} />
+                </span>
+                {entry.name}<span>{categoryCounts.get(entry.id) ?? 0}</span>
+              </button>
+            ))}
+          </div>
         </div>
-      </div>
       </div>
 
       {!loading && items.length > 0 ? (
@@ -853,15 +800,57 @@ export function LaunchPage({
         >
           {displayItems.map((item) => {
             const section = sectionHeads.get(item.id);
+            const totalInCategory =
+              section && !query.trim() && section.key !== 'pinned' && section.key !== 'running'
+                ? categoryCounts.get(section.key)
+                : undefined;
+            const hoistedCount =
+              totalInCategory && totalInCategory > section!.items.length
+                ? totalInCategory - section!.items.length
+                : 0;
             return (
               <Fragment key={item.id}>
                 {showSectionHeads && section ? (
                   <div className="launch-section-head" role="presentation">
                     <span className="launch-section-name">{section.title}</span>
                     <span className="launch-section-count">{section.items.length}</span>
+                    {hoistedCount > 0 ? (
+                      <span
+                        className="launch-section-sub"
+                        title={`另有 ${hoistedCount} 个已显示在上方「置顶」或「运行中」`}
+                      >
+                        / 共 {totalInCategory}
+                      </span>
+                    ) : null}
                   </div>
                 ) : null}
-                {renderCard(item)}
+                <LaunchCard
+                  item={item}
+                  categoryName={categoryNames.get(item.categoryId) ?? '未分类'}
+                  layout={layout}
+                  active={activeItemId === item.id}
+                  movable={movableItem(item)}
+                  isMenuOpen={menuId === item.id}
+                  isLaunching={launchingId === item.id}
+                  dropPosition={dropTarget?.id === item.id ? (dropTarget.after ? 'after' : 'before') : undefined}
+                  menuAnchor={menuAnchor}
+                  onRegisterItemRef={registerItemRef}
+                  onRegisterMoreRef={registerMoreRef}
+                  onFocusItem={setActiveItemId}
+                  onOpenItem={handleOpenItemCard}
+                  onOpenFolder={openFolderFiltered}
+                  onOpenMenu={openMenu}
+                  onCloseMenu={closeMenu}
+                  onEditItem={handleEditItem}
+                  onPinItem={handlePinCard}
+                  onDeleteItem={setDeleting}
+                  onItemKeyDown={handleItemKeyDown}
+                  onDragStartItem={handleDragStartItem}
+                  onDragEndItem={handleDragEndItem}
+                  onDragOverItem={handleDragOverItem}
+                  onDragLeaveItem={handleDragLeaveItem}
+                  onDropItem={handleDropItem}
+                />
               </Fragment>
             );
           })}
@@ -901,7 +890,7 @@ export function LaunchPage({
           <div className="launch-modal launch-confirm">
             <span className="launch-organize-icon"><WandSparkles size={20} aria-hidden="true" /></span>
             <h3>自动整理启动页？</h3>
-            <p>移除重复应用、系统管理、安装帮助和说明文档等入口，并将「未分类」应用归入 AI 工具、开发、学习、办公、设计、音乐、游戏或工具。</p>
+            <p>移除失效快捷方式、重复应用、系统管理、安装帮助和说明文档等入口，并将「未分类」应用归入 AI 工具、开发、学习、办公、设计、音乐、游戏或工具。</p>
             <p>只移除工作台里的入口，不卸载软件；你手动调整过的分类不会改变。</p>
             <div className="launch-modal-actions">
               <button type="button" className="wb-btn" autoFocus onClick={() => setOrganizeOpen(false)} disabled={busy}>取消</button>
@@ -942,7 +931,7 @@ export function LaunchPage({
                     }}
                   >
                     <span className={`launch-folder-icon${entry.icon ? ' has-icon' : ''}`} style={launcherTileStyle(entry.name)} aria-hidden="true">
-                      {entry.icon ? <img src={entry.icon} alt="" /> : launcherInitial(entry.name)}
+                      {entry.icon ? <img src={entry.icon} alt="" loading="lazy" decoding="async" /> : launcherInitial(entry.name)}
                     </span>
                     <span>{entry.name}</span>
                   </button>
@@ -973,4 +962,3 @@ export function LaunchPage({
     </div>
   );
 }
-

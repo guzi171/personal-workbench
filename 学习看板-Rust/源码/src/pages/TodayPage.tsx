@@ -29,7 +29,7 @@ import { sortLauncherItems } from '../lib/launcherView';
 import { TopicPicker } from '../components/TopicPicker';
 import { CountdownPicker } from '../components/CountdownPicker';
 import { LiveTime } from '../components/LiveTime';
-import { countdownTargetMs, formatCountdownLabel } from '../lib/countdown';
+import { countdownTargetMs } from '../lib/countdown';
 import type { WorkbenchView } from '../shell/Sidebar';
 
 interface TodayPageProps {
@@ -101,7 +101,11 @@ export function TodayPage({
     );
   }, [data.sessions, data.subjects, now]);
 
-  const maxDay = Math.max(30, ...weekDays.map((day) => day.totalMin));
+  const targetDay =
+    data.settings.goalMode === 'daily'
+      ? data.settings.dailyGoalMin
+      : Math.round(weeklyTarget / 7);
+  const maxDay = Math.max(60, targetDay, ...weekDays.map((day) => day.totalMin));
   const weekTotal = weekDays.reduce((sum, day) => sum + day.totalMin, 0);
   const todayKey = dateKey(now);
   const todayMin = weekDays.find((day) => day.key === todayKey)?.totalMin ?? 0;
@@ -229,20 +233,19 @@ export function TodayPage({
                     weeklyTarget - weekMin,
                   )}`
               : `今日目标 ${formatMinutesCN(data.settings.dailyGoalMin)}`}
+            {countdownMinutes > 0 ? (
+              <span className="today-caption-mode">
+                {' · '}
+                {data.timer.status !== 'idle' ? (
+                  <>
+                    已专注 <LiveTime timer={data.timer} className="inline-elapsed" />
+                  </>
+                ) : (
+                  `到点自动暂停保存`
+                )}
+              </span>
+            ) : null}
           </p>
-          {countdownMinutes > 0 ? (
-            <p className="today-caption today-caption-mode">
-              倒计时 {formatCountdownLabel(countdownMinutes)}
-              {data.timer.status !== 'idle' ? (
-                <>
-                  {' · 已专注 '}
-                  <LiveTime timer={data.timer} className="inline-elapsed" />
-                </>
-              ) : (
-                '，结束会自动暂停并弹出保存。'
-              )}
-            </p>
-          ) : null}
 
           <div className="today-actions">
             <button
@@ -346,12 +349,12 @@ export function TodayPage({
                   >
                     <div className="week-track">
                       <span
-                        className="week-fill"
+                        className={`week-fill${day.totalMin <= 0 ? ' is-empty' : ''}`}
                         style={{
-                          height: `${Math.max(
-                            day.totalMin > 0 ? 3 : 0,
-                            (day.totalMin / maxDay) * 100,
-                          )}%`,
+                          height:
+                            day.totalMin > 0
+                              ? `${Math.max(4, (day.totalMin / maxDay) * 100)}%`
+                              : '3px',
                         }}
                       />
                     </div>

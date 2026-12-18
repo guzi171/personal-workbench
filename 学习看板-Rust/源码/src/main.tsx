@@ -4,7 +4,13 @@ import App from './App';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { MiniTimer } from './components/MiniTimer';
 import './index.css';
-import './workbench.css';
+import './styles/tokens.css';
+import './styles/shell.css';
+import './styles/today-focus.css';
+import './styles/launch.css';
+import './styles/review.css';
+import './styles/settings-palette.css';
+import './styles/timer-notes.css';
 
 const mini = new URLSearchParams(window.location.search).get('mini') === '1';
 

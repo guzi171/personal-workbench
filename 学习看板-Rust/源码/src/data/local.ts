@@ -926,9 +926,7 @@ export function useLocalStudyData(): StudyDataApi {
   return {
     subjects: state.subjects,
     sessions: state.sessions,
-    tasks: state.tasks,
     notes: state.notes,
-    currentTaskId: state.currentTaskId,
     settings: state.settings,
     timer: state.timer,
     elapsedMs,
@@ -966,15 +964,6 @@ export function useLocalStudyData(): StudyDataApi {
     importData,
     clearData,
     completeOnboarding,
-    addTask: async () => {
-      setActionError('浏览器预览模式暂不支持任务编辑，桌面版可用。');
-      return null;
-    },
-    updateTask: async () => false,
-    deleteTask: async () => false,
-    moveTask: async () => false,
-    setCurrentTask: async () => false,
-    startTaskTimer: async () => false,
     retrySave: async () => undefined,
   };
 }

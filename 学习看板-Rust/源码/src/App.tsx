@@ -1,14 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  AlertCircle,
-  RefreshCw,
-} from 'lucide-react';
+import { AlertCircle, RefreshCw } from 'lucide-react';
 import { ask, open, save } from '@tauri-apps/plugin-dialog';
 import { Sidebar, type WorkbenchView } from './shell/Sidebar';
 import { WorkbenchTitleBar } from './shell/WorkbenchTitleBar';
-import {
-  CommandPalette,
-} from './shell/CommandPalette';
+import { CommandPalette } from './shell/CommandPalette';
 import { buildPaletteActions } from './shell/paletteActions';
 import { PAGE_META } from './shell/pages';
 import { useWorkbenchShortcuts } from './shell/useWorkbenchShortcuts';
@@ -27,18 +22,12 @@ import { useStudyData } from './data/store';
 import { useTheme } from './hooks/useTheme';
 import { useLauncherData } from './hooks/useLauncherData';
 import { useCountdown } from './hooks/useCountdown';
+import { useTimerWorkflow } from './hooks/useTimerWorkflow';
 import { useViewportRecovery } from './hooks/useViewportRecovery';
 import { countdownTargetMs } from './lib/countdown';
-import { isTauri, listenDesktopEvent, listenDesktopPayload } from './lib/desktop';
-import {
-  launchLauncherItem,
-  type LauncherItem,
-} from './lib/launcher';
-import {
-  dateKey,
-  formatMsCN,
-  toDatetimeLocal,
-} from './lib/format';
+import { isTauri } from './lib/desktop';
+import { launchLauncherItem, type LauncherItem } from './lib/launcher';
+import { dateKey, toDatetimeLocal } from './lib/format';
 import { buildExportBundle, downloadFile } from './lib/transfer';
 import {
   checkForUpdates,
@@ -49,29 +38,11 @@ import {
   setMiniTimer,
   type UpdateCheckResult,
 } from './lib/commands';
-import type {
-  StudySession,
-  ToastMessage,
-  ToastTone,
-} from './types';
-
-interface EndDialogState {
-  open: boolean;
-  wasRunning: boolean;
-  durationMs: number;
-  reason: 'manual' | 'countdown';
-}
-
-interface IdleDialogState {
-  open: boolean;
-  minutes: number;
-  awayMs: number;
-}
+import type { StudySession, ToastMessage, ToastTone } from './types';
 
 const VIEW_KEY = 'study-board:view';
 const SIDEBAR_KEY = 'study-board:sidebar-collapsed';
 const MINI_TIMER_KEY = 'study-board:mini-timer';
-const SWITCH_CONFIRM_MIN_MS = 60_000;
 
 function readMiniTimer(): boolean {
   try {
@@ -138,20 +109,10 @@ export default function App() {
       return false;
     }
   });
-  const [endDialog, setEndDialog] = useState<EndDialogState | null>(null);
-  const [switchRequest, setSwitchRequest] = useState<{
-    subjectId: string;
-    elapsedMs: number;
-  } | null>(null);
-  const [idleDialog, setIdleDialog] = useState<IdleDialogState | null>(null);
-  const timerDialogBusy = useRef(false);
-  const [editingSession, setEditingSession] = useState<StudySession | null>(
-    null,
-  );
+  const [editingSession, setEditingSession] = useState<StudySession | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckResult | null>(null);
   const toastIdRef = useRef(0);
-  const awayStartRef = useRef<number | null>(null);
   const [manualDefault, setManualDefault] = useState(() =>
     toDatetimeLocal(Date.now() - 30 * 60_000),
   );
@@ -192,8 +153,7 @@ export default function App() {
       event.preventDefault();
     };
     document.addEventListener('contextmenu', preventNativeMenu);
-    return () =>
-      document.removeEventListener('contextmenu', preventNativeMenu);
+    return () => document.removeEventListener('contextmenu', preventNativeMenu);
   }, []);
 
   const showToast = useCallback(
@@ -217,6 +177,7 @@ export default function App() {
   );
   const closeToast = useCallback(() => setToast(null), []);
   const closeSettings = useCallback(() => setSettingsView(null), []);
+
   useEffect(() => {
     if (!isTauri()) return;
     void setMiniTimer(miniTimerEnabled).catch(() => undefined);
@@ -239,6 +200,7 @@ export default function App() {
     }
     return Promise.resolve(true);
   }, []);
+
   const restoredNoticeRef = useRef(false);
 
   useEffect(() => {
@@ -281,291 +243,24 @@ export default function App() {
     }
   }, [data.trayHint, showToast]);
 
-  useEffect(() => {
-    if (!data.idleNotice) return;
-    setIdleDialog({
-      open: true,
-      minutes: data.idleNotice.minutes,
-      awayMs: data.idleNotice.awayMs,
-    });
-    data.clearIdleNotice();
-  }, [data.idleNotice, data.clearIdleNotice]);
-
-  useEffect(() => {
-    if (!idleDialog?.open) return;
-    if (data.timer.status === 'paused') return;
-    setIdleDialog(null);
-  }, [data.timer.status, idleDialog?.open]);
-
   const timerSubject =
     data.subjects.find((subject) => subject.id === data.timer.subjectId) ??
     data.subjects[0];
 
   const onboardingOpen = !data.isLoading && !data.meta.onboardingDone;
 
-  useEffect(() => {
-    if (!endDialog?.open) return;
-    if (data.timer.subjectId) return;
-    setEndDialog(null);
-  }, [data.timer.subjectId, endDialog?.open]);
-
-  const openEndDialog = useCallback(async (reason: EndDialogState['reason']) => {
-    if (data.timer.status === 'idle' || endDialog?.open || idleDialog?.open || switchRequest || timerDialogBusy.current) return 'busy';
-    timerDialogBusy.current = true;
-    const wasRunning = data.timer.status === 'running';
-    try {
-      const paused = wasRunning ? await data.pauseTimer() : data.timer;
-      if (paused?.status !== 'paused') return 'failed';
-      const durationMs = reason === 'countdown' ? Math.min(paused.accumulatedMs, countdownTarget) : paused.accumulatedMs;
-      setEndDialog({ open: true, wasRunning, durationMs, reason });
-      if (reason === 'countdown') showToast('倒计时结束，已暂停并准备保存', 'info');
-      return 'opened';
-    } finally {
-      timerDialogBusy.current = false;
-    }
-  }, [countdownTarget, data.pauseTimer, data.timer, endDialog?.open, idleDialog?.open, showToast, switchRequest]);
-
-  const requestEnd = useCallback(() => void openEndDialog('manual'), [openEndDialog]);
-
-  const requestSubjectSwitch = useCallback(
-    (subjectId: string) => {
-      if (subjectId === data.timer.subjectId) return;
-      const snapshot =
-        data.timer.status === 'running' && data.timer.startedAt !== null
-          ? data.timer.accumulatedMs + Date.now() - data.timer.startedAt
-          : data.timer.accumulatedMs;
-      if (data.timer.status === 'idle' || snapshot < SWITCH_CONFIRM_MIN_MS) {
-        void data.switchSubject(subjectId, false);
-        return;
-      }
-      setSwitchRequest({ subjectId, elapsedMs: snapshot });
-    },
-    [data.switchSubject, data.timer],
-  );
-
-  const subjectNameOf = useCallback(
-    (subjectId: string) =>
-      data.subjects.find((subject) => subject.id === subjectId)?.name ?? '新项目',
-    [data.subjects],
-  );
-
-  const handleSwitchCarry = useCallback(async () => {
-    if (!switchRequest) return;
-    const target = switchRequest;
-    const ok = await data.switchSubject(target.subjectId, false);
-    if (ok) {
-      setSwitchRequest(null);
-      showToast(`整段计时已改记为「${subjectNameOf(target.subjectId)}」`, 'success');
-    }
-  }, [data.switchSubject, showToast, subjectNameOf, switchRequest]);
-
-  const handleSwitchSplit = useCallback(async () => {
-    if (!switchRequest) return;
-    const target = switchRequest;
-    const fromName = subjectNameOf(data.timer.subjectId);
-    const ok = await data.switchSubject(target.subjectId, true);
-    if (ok) {
-      setSwitchRequest(null);
-      showToast(
-        `已拆分：前一段已记入「${fromName}」，新计时从 0 开始`,
-        'success',
-      );
-    }
-  }, [data.switchSubject, data.timer.subjectId, showToast, subjectNameOf, switchRequest]);
-
-  const countdownToken = data.timer.status === 'running' && data.timer.startedAt !== null && countdownTarget > 0
-    ? `${data.timer.startedAt}:${countdownTarget}` : null;
-  const [pauseFailure, setPauseFailure] = useState<{ token: string; retryAt: number } | null>(null);
-  const pauseRetry = pauseFailure?.token === countdownToken ? pauseFailure : null;
-  const pauseAttempt = useRef<{ token: string; retryAt: number; failed: boolean } | null>(null);
-  const pauseAtDeadline = useCallback(async (manual = false) => {
-    if (!countdownToken || timerDialogBusy.current) return;
-    const previous = pauseAttempt.current?.token === countdownToken ? pauseAttempt.current : null;
-    if (!manual && previous && Date.now() < previous.retryAt) return;
-    pauseAttempt.current = { token: countdownToken, retryAt: Infinity, failed: false };
-    const result = await openEndDialog('countdown');
-    if (result === 'failed') {
-      const failed = { token: countdownToken, retryAt: previous?.failed ? Infinity : Date.now() + 2000, failed: true };
-      pauseAttempt.current = failed;
-      setPauseFailure(failed);
-    } else if (result === 'opened') {
-      setPauseFailure(null);
-    } else {
-      pauseAttempt.current = previous;
-    }
-  }, [countdownToken, openEndDialog]);
-
-  useEffect(() => {
-    if (countdownTarget <= 0) return;
-    const startedAt = data.timer.startedAt;
-    if (data.timer.status !== 'running' || startedAt === null) return;
-    const accumulated = data.timer.accumulatedMs;
-
-    const check = () => {
-      if (timerDialogBusy.current || endDialog?.open || idleDialog?.open || (pauseRetry && Date.now() < pauseRetry.retryAt)) return;
-      const elapsed = accumulated + Date.now() - startedAt;
-      if (elapsed < countdownTarget) return;
-      void pauseAtDeadline();
-    };
-
-    check();
-    const interval = window.setInterval(check, 500);
-    return () => window.clearInterval(interval);
-  }, [
+  const timerFlow = useTimerWorkflow({
+    data,
     countdownTarget,
-    data.timer.accumulatedMs,
-    data.timer.startedAt,
-    data.timer.status,
-    endDialog?.open,
-    idleDialog?.open,
-    pauseAtDeadline,
-    pauseRetry,
-  ]);
-
-  const shortcutBlocked =
-    settingsOpen ||
-    manualOpen ||
-    paletteOpen ||
-    Boolean(endDialog?.open) ||
-    Boolean(switchRequest) ||
-    Boolean(idleDialog?.open) ||
-    Boolean(editingSession) ||
-    onboardingOpen;
-
-  const toggleFromShortcut = useCallback(() => {
-    if (shortcutBlocked || timerDialogBusy.current) return;
-    void data.toggleTimer();
-  }, [data.toggleTimer, shortcutBlocked]);
-  const endFromShortcut = useCallback(() => {
-    if (shortcutBlocked) return;
-    requestEnd();
-  }, [requestEnd, shortcutBlocked]);
-
-  useEffect(() => {
-    if (!isTauri()) return;
-    let disposed = false;
-    const unlisteners: Array<() => void> = [];
-    void listenDesktopEvent('shortcut-start-pause', toggleFromShortcut).then(
-      (unlisten) => {
-        if (!unlisten) return;
-        if (disposed) unlisten();
-        else unlisteners.push(unlisten);
-      },
-    );
-    void listenDesktopEvent('shortcut-end', endFromShortcut).then((unlisten) => {
-      if (!unlisten) return;
-      if (disposed) unlisten();
-      else unlisteners.push(unlisten);
-    });
-    void listenDesktopPayload<string>('launcher://launch-error', (message) => {
-      if (message) showToast(message, 'error');
-    }).then((unlisten) => {
-      if (!unlisten) return;
-      if (disposed) unlisten();
-      else unlisteners.push(unlisten);
-    });
-    return () => {
-      disposed = true;
-      for (const unlisten of unlisteners) unlisten();
-    };
-  }, [endFromShortcut, showToast, toggleFromShortcut]);
-
-  const handleEndSave = async (note: string, durationMs: number) => {
-    if (!endDialog || timerDialogBusy.current) return;
-    timerDialogBusy.current = true;
-    try {
-      const saved = await data.endTimer(durationMs, note);
-      if (saved === null) throw new Error('写盘未完成，计时和备注已保留，请查看保存错误后重试。');
-      setEndDialog(null);
-      showToast(
-        saved
-          ? `已保存 ${formatMsCN(saved)} 学习记录`
-          : '本次计时太短，未保存',
-        saved ? 'success' : 'info',
-      );
-    } finally {
-      timerDialogBusy.current = false;
-    }
-  };
-
-  const handleEndDiscard = async () => {
-    if (timerDialogBusy.current) return;
-    timerDialogBusy.current = true;
-    try {
-      if (!(await data.resetTimer())) return;
-      setEndDialog(null);
-      showToast('已丢弃本次计时', 'info');
-    } finally {
-      timerDialogBusy.current = false;
-    }
-  };
-
-  const handleEndCancel = async () => {
-    if (!endDialog || timerDialogBusy.current) return;
-    timerDialogBusy.current = true;
-    try {
-      if (endDialog.wasRunning && !(await data.resumeTimer())) return;
-      setEndDialog(null);
-      if (endDialog.reason === 'countdown') {
-        setCountdownMinutes(0);
-        showToast('已切换回正计时，可以继续累计', 'info');
-      }
-    } finally {
-      timerDialogBusy.current = false;
-    }
-  };
-
-  const handleIdleDecision = async (exclude: boolean, message?: string) => {
-    if (!idleDialog || timerDialogBusy.current) return;
-    if (data.timer.status !== 'paused') {
-      setIdleDialog(null);
-      return;
-    }
-    timerDialogBusy.current = true;
-    try {
-      const resumed = await data.resumeTimer(exclude ? idleDialog.awayMs : 0);
-      setIdleDialog(null);
-      if (resumed && message) showToast(message, 'info');
-    } finally {
-      timerDialogBusy.current = false;
-    }
-  };
-
-  useEffect(() => {
-    if (isTauri()) return;
-    const handleVisibility = async () => {
-      if (document.hidden) {
-        if (data.timer.status === 'running') {
-          awayStartRef.current = Date.now();
-        }
-        return;
-      }
-
-      const awayStart = awayStartRef.current;
-      awayStartRef.current = null;
-      if (
-        awayStart === null ||
-        data.timer.status !== 'running' ||
-        endDialog?.open ||
-        idleDialog?.open || timerDialogBusy.current
-      ) {
-        return;
-      }
-      const awayMs = Date.now() - awayStart;
-      if (awayMs < 60_000) return;
-      timerDialogBusy.current = true;
-      try {
-        if ((await data.pauseTimer())?.status !== 'paused') return;
-        setIdleDialog({ open: true, minutes: Math.max(1, Math.round(awayMs / 60_000)), awayMs });
-      } finally {
-        timerDialogBusy.current = false;
-      }
-    };
-
-    document.addEventListener('visibilitychange', handleVisibility);
-    return () =>
-      document.removeEventListener('visibilitychange', handleVisibility);
-  }, [data.pauseTimer, data.timer.status, endDialog?.open, idleDialog?.open]);
+    setCountdownMinutes,
+    otherModalOpen:
+      settingsOpen ||
+      manualOpen ||
+      paletteOpen ||
+      Boolean(editingSession) ||
+      onboardingOpen,
+    showToast,
+  });
 
   useWorkbenchShortcuts({
     paletteOpen,
@@ -573,11 +268,11 @@ export default function App() {
     manualOpen,
     onboardingOpen,
     editingSession: Boolean(editingSession),
-    endDialogOpen: Boolean(endDialog?.open),
-    idleDialogOpen: Boolean(idleDialog?.open),
-    switchRequestOpen: Boolean(switchRequest),
+    endDialogOpen: Boolean(timerFlow.endDialog?.open),
+    idleDialogOpen: Boolean(timerFlow.idleDialog?.open),
+    switchRequestOpen: Boolean(timerFlow.switchRequest),
     toggleTimer: data.toggleTimer,
-    requestEnd,
+    requestEnd: timerFlow.requestEnd,
     setPaletteOpen,
     setSettingsView,
   });
@@ -624,11 +319,7 @@ export default function App() {
       }
       return;
     }
-    const bundle = buildExportBundle(
-      data.subjects,
-      data.sessions,
-      data.settings,
-    );
+    const bundle = buildExportBundle(data.subjects, data.sessions, data.settings);
     downloadFile(
       JSON.stringify(bundle, null, 2),
       `学习看板-${dateKey(Date.now())}.json`,
@@ -717,6 +408,10 @@ export default function App() {
 
   const pageMeta = settingsOpen ? { title: '设置' } : PAGE_META[view];
   const launcherCount = launcher.data?.items.length ?? 0;
+  const showTopbarTimer =
+    data.timer.status !== 'idle' ||
+    settingsOpen ||
+    (view !== 'today' && view !== 'focus');
 
   const settingsPanel = (
     <SettingsDrawer
@@ -755,11 +450,11 @@ export default function App() {
         timerStatus: data.timer.status,
         toggleTimer: () => void data.toggleTimer(),
         navigate: handleNavigate,
-        requestEnd,
+        requestEnd: timerFlow.requestEnd,
         openManual,
         openSettings: () => setSettingsView('overview'),
       }),
-    [data.timer.status, data.toggleTimer, handleNavigate, requestEnd, openManual],
+    [data.timer.status, data.toggleTimer, handleNavigate, timerFlow.requestEnd, openManual],
   );
 
   return (
@@ -780,12 +475,13 @@ export default function App() {
           title={collapsed ? `个人工作台 · ${pageMeta.title}` : pageMeta.title}
           dark={theme.preset.mode === 'dark'}
           timer={data.timer}
+          showTimer={showTopbarTimer}
           subjectName={timerSubject?.name}
           countdownMs={countdownTarget}
           canStart={data.subjects.length > 0}
           onFocus={() => handleNavigate('focus')}
           onToggle={() => void data.toggleTimer()}
-          onEnd={requestEnd}
+          onEnd={timerFlow.requestEnd}
           onOpenPalette={() => setPaletteOpen(true)}
           onOpenSettings={() => setSettingsView('overview')}
           onWindowError={(message) => showToast(message, 'error')}
@@ -794,11 +490,22 @@ export default function App() {
         <main
           className={`wb-content${view === 'launch' && !settingsOpen ? ' is-launch' : ''}`}
         >
-          {pauseRetry ? (
+          {timerFlow.pauseRetry ? (
             <div className="save-error-banner" role="alert">
               <AlertCircle size={16} aria-hidden="true" />
-              <span>倒计时已到点，但暂停未保存。{Number.isFinite(pauseRetry.retryAt) ? '将自动重试。' : '请检查磁盘空间或写入权限后重试。'}</span>
-              <button type="button" className="btn btn-ghost btn-small" onClick={() => void pauseAtDeadline(true)}>重试暂停</button>
+              <span>
+                倒计时已到点，但暂停未保存。
+                {Number.isFinite(timerFlow.pauseRetry.retryAt)
+                  ? '将自动重试。'
+                  : '请检查磁盘空间或写入权限后重试。'}
+              </span>
+              <button
+                type="button"
+                className="btn btn-ghost btn-small"
+                onClick={() => void timerFlow.pauseAtDeadline(true)}
+              >
+                重试暂停
+              </button>
             </div>
           ) : data.saveError ? (
             <div className="save-error-banner" role="alert">
@@ -827,10 +534,10 @@ export default function App() {
                 launcher={launcher.data}
                 onNavigate={handleNavigate}
                 onToggle={() => void data.toggleTimer()}
-                onEnd={requestEnd}
+                onEnd={timerFlow.requestEnd}
                 onAddSubject={() => setSettingsView('add')}
                 onManageSubjects={() => setSettingsView('manage')}
-                onSwitchSubject={requestSubjectSwitch}
+                onSwitchSubject={timerFlow.requestSubjectSwitch}
                 onLaunchItem={(item) => void handleLaunchItem(item)}
               />
             ) : view === 'notes' ? (
@@ -842,10 +549,10 @@ export default function App() {
                 countdownMinutes={countdownMinutes}
                 onCountdownChange={setCountdownMinutes}
                 onToggle={() => void data.toggleTimer()}
-                onEnd={requestEnd}
+                onEnd={timerFlow.requestEnd}
                 onAddSubject={() => setSettingsView('add')}
                 onManageSubjects={() => setSettingsView('manage')}
-                onSwitchSubject={requestSubjectSwitch}
+                onSwitchSubject={timerFlow.requestSubjectSwitch}
               />
             ) : view === 'launch' ? (
               <LaunchPage
@@ -897,32 +604,32 @@ export default function App() {
       />
 
       <IdleDialog
-        open={Boolean(idleDialog?.open)}
-        minutes={idleDialog?.minutes ?? 0}
+        open={Boolean(timerFlow.idleDialog?.open)}
+        minutes={timerFlow.idleDialog?.minutes ?? 0}
         subjectName={timerSubject?.name ?? '未选择内容'}
-        onInclude={() => void handleIdleDecision(false)}
-        onExclude={() => void handleIdleDecision(true, '离开时段已不计入学习')}
-        onRest={() => void handleIdleDecision(true, '已将离开时段记为休息')}
-        onClose={() => void handleIdleDecision(false)}
+        onInclude={() => void timerFlow.handleIdleDecision(false)}
+        onExclude={() => void timerFlow.handleIdleDecision(true, '离开时段已不计入学习')}
+        onRest={() => void timerFlow.handleIdleDecision(true, '已将离开时段记为休息')}
+        onClose={() => void timerFlow.handleIdleDecision(false)}
       />
 
       <EndDialog
-        open={Boolean(endDialog?.open)}
-        durationMs={endDialog?.durationMs ?? 0}
+        open={Boolean(timerFlow.endDialog?.open)}
+        durationMs={timerFlow.endDialog?.durationMs ?? 0}
         subjectName={timerSubject?.name ?? '未选择内容'}
-        onSave={handleEndSave}
-        onDiscard={() => void handleEndDiscard()}
-        onCancel={() => void handleEndCancel()}
+        onSave={timerFlow.handleEndSave}
+        onDiscard={() => void timerFlow.handleEndDiscard()}
+        onCancel={() => void timerFlow.handleEndCancel()}
       />
 
       <SubjectSwitchDialog
-        open={Boolean(switchRequest)}
-        elapsedMs={switchRequest?.elapsedMs ?? 0}
-        fromName={subjectNameOf(data.timer.subjectId)}
-        toName={subjectNameOf(switchRequest?.subjectId ?? '')}
-        onCarry={() => void handleSwitchCarry()}
-        onSplit={() => void handleSwitchSplit()}
-        onCancel={() => setSwitchRequest(null)}
+        open={Boolean(timerFlow.switchRequest)}
+        elapsedMs={timerFlow.switchRequest?.elapsedMs ?? 0}
+        fromName={timerFlow.subjectNameOf(data.timer.subjectId)}
+        toName={timerFlow.subjectNameOf(timerFlow.switchRequest?.subjectId ?? '')}
+        onCarry={() => void timerFlow.handleSwitchCarry()}
+        onSplit={() => void timerFlow.handleSwitchSplit()}
+        onCancel={() => timerFlow.setSwitchRequest(null)}
       />
 
       <Toast toast={toast} onClose={closeToast} />

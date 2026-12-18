@@ -7,8 +7,6 @@ import type {
   ImportResponse,
   StudySession,
   StudySettings,
-  TaskResult,
-  TaskStatus,
 } from '../types';
 
 export const getAppState = () => invoke<AppView>('get_app_state');
@@ -74,25 +72,6 @@ export const deleteSubject = (
   targetId?: string,
 ) => invoke<AppView>('delete_subject', { id, mode, targetId });
 
-export const addTask = (
-  subjectId: string,
-  parentId: string | null,
-  title: string,
-) => invoke<TaskResult>('add_task', { subjectId, parentId, title });
-
-export const updateTask = (
-  id: string,
-  title: string,
-  note: string | undefined,
-  status: TaskStatus,
-) => invoke<AppView>('update_task', { id, title, note, status });
-
-export const deleteTask = (id: string) =>
-  invoke<AppView>('delete_task', { id });
-
-export const moveTask = (id: string, action: 'up' | 'down' | 'indent' | 'outdent') =>
-  invoke<AppView>('move_task', { id, action });
-
 export const addNote = (content: string) =>
   invoke<AppView>('add_note', { content });
 
@@ -104,12 +83,6 @@ export const deleteNote = (id: string) =>
 
 export const setNotePinned = (id: string, pinned: boolean) =>
   invoke<AppView>('set_note_pinned', { id, pinned });
-
-export const setCurrentTask = (id: string | null) =>
-  invoke<AppView>('set_current_task', { id });
-
-export const startTaskTimer = (id: string) =>
-  invoke<AppView>('start_task_timer', { id });
 
 export const setGoalSettings = (goal: StudySettings) =>
   invoke<AppView>('set_goal_settings', {

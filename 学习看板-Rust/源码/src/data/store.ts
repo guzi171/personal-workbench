@@ -15,9 +15,7 @@ import {
   type StudyNote,
   type StudySession,
   type StudySettings,
-  type StudyTask,
   type Subject,
-  type TaskStatus,
   type TimerState,
 } from '../types';
 import { useLocalStudyData } from './local';
@@ -25,9 +23,7 @@ import { useLocalStudyData } from './local';
 export interface StudyDataApi {
   subjects: Subject[];
   sessions: StudySession[];
-  tasks: StudyTask[];
   notes: StudyNote[];
-  currentTaskId: string | null;
   settings: StudySettings;
   timer: TimerState;
   elapsedMs: number;
@@ -83,24 +79,6 @@ export interface StudyDataApi {
   ) => Promise<ImportResult | null>;
   clearData: (scope: 'sessions' | 'all') => Promise<boolean>;
   completeOnboarding: (names: string[], goal: StudySettings) => Promise<boolean>;
-  addTask: (
-    subjectId: string,
-    parentId: string | null,
-    title: string,
-  ) => Promise<StudyTask | null>;
-  updateTask: (
-    id: string,
-    title: string,
-    note: string | undefined,
-    status: TaskStatus,
-  ) => Promise<boolean>;
-  deleteTask: (id: string) => Promise<boolean>;
-  moveTask: (
-    id: string,
-    action: 'up' | 'down' | 'indent' | 'outdent',
-  ) => Promise<boolean>;
-  setCurrentTask: (id: string | null) => Promise<boolean>;
-  startTaskTimer: (id: string) => Promise<boolean>;
   retrySave: () => Promise<void>;
 }
 
@@ -187,9 +165,7 @@ function useDesktopStudyData(): StudyDataApi {
   return {
     subjects: view?.subjects ?? [],
     sessions: view?.sessions ?? [],
-    tasks: view?.tasks ?? [],
     notes: view?.notes ?? [],
-    currentTaskId: view?.currentTaskId ?? null,
     settings: view?.settings ?? DEFAULT_SETTINGS,
     timer,
     elapsedMs,
@@ -285,32 +261,6 @@ function useDesktopStudyData(): StudyDataApi {
       return Boolean(await apply(commands.clearData(scope)));
     },
     completeOnboarding: async (names, goal) => Boolean(await apply(commands.completeOnboarding(names, goal))),
-    addTask: async (subjectId, parentId, title) => {
-      try {
-        const result = await commands.addTask(subjectId, parentId, title);
-        setView(result.view);
-        setActionError(null);
-        return result.task;
-      } catch (error) {
-        setActionError(errorMessage(error));
-        return null;
-      }
-    },
-    updateTask: async (id, title, note, status) => {
-      return Boolean(await apply(commands.updateTask(id, title, note, status)));
-    },
-    deleteTask: async (id) => {
-      return Boolean(await apply(commands.deleteTask(id)));
-    },
-    moveTask: async (id, action) => {
-      return Boolean(await apply(commands.moveTask(id, action)));
-    },
-    setCurrentTask: async (id) => {
-      return Boolean(await apply(commands.setCurrentTask(id)));
-    },
-    startTaskTimer: async (id) => {
-      return Boolean(await apply(commands.startTaskTimer(id)));
-    },
     retrySave: async () => {
       await run(commands.retrySave());
     },
