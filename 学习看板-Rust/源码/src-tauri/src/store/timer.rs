@@ -1,3 +1,7 @@
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
 use super::*;
 
 pub(super) fn export_bundle(data: &AppData) -> Result<String, String> {
