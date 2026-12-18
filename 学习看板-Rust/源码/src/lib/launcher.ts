@@ -124,6 +124,13 @@ export async function getLauncherState(): Promise<LauncherState> {
   return invoke<LauncherState>('get_launcher_state');
 }
 
+export async function getLauncherIcons(
+  ids: string[],
+): Promise<Record<string, string | null>> {
+  if (!isTauri() || ids.length === 0) return {};
+  return invoke<Record<string, string | null>>('get_launcher_icons', { ids });
+}
+
 export async function getLauncherRunning(): Promise<Record<string, boolean>> {
   if (!isTauri()) return {};
   return invoke<Record<string, boolean>>('get_launcher_running');

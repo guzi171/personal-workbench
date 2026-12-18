@@ -22,7 +22,7 @@ mod scan;
 #[cfg(test)]
 mod tests;
 
-use icons::{icon_data_url, prune_unused_icons};
+use icons::{extract_shell_appsfolder_local_path, icon_data_url, prune_unused_icons};
 use process::{process_snapshot_for_targets, resolve_running};
 use scan::{ensure_named_category, organize_store, resolve_shortcut_target, scan_shortcuts, should_skip, suggest_category};
 
@@ -117,7 +117,7 @@ pub struct LauncherState {
     dir: PathBuf,
     store: Mutex<Option<LauncherStore>>,
     resolved_paths: Mutex<HashMap<String, String>>,
-    icon_cache: Mutex<HashMap<String, String>>,
+    icon_cache: Mutex<HashMap<String, Option<String>>>,
     icons_pruned: AtomicBool,
 }
 
@@ -133,6 +133,9 @@ impl LauncherState {
     }
 
     fn icon_source(&self, path: &str) -> String {
+        if let Some(local) = extract_shell_appsfolder_local_path(path) {
+            return local.to_string();
+        }
         if !path.to_ascii_lowercase().ends_with(".lnk") {
             return path.to_string();
         }
@@ -152,21 +155,27 @@ impl LauncherState {
         resolved
     }
 
-    fn icon_for(&self, source_path: &str) -> Option<String> {
-        if let Some(icon) = self
+    fn icon_for(&self, original_path: &str, source_path: &str) -> Option<String> {
+        if let Some(cached) = self
             .icon_cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(source_path)
+            .get(original_path)
         {
-            return Some(icon.clone());
+            return cached.clone();
         }
-        let icon = icon_data_url(&self.dir, source_path)?;
+        let icon = icon_data_url(&self.dir, original_path, source_path);
         self.icon_cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(source_path.to_string(), icon.clone());
-        Some(icon)
+            .insert(original_path.to_string(), icon.clone());
+        icon
+    }
+
+    fn clear_failed_icons(&self) {
+        if let Ok(mut cache) = self.icon_cache.lock() {
+            cache.retain(|_, value| value.is_some());
+        }
     }
 
     fn with_store<T>(
@@ -258,13 +267,18 @@ impl LauncherState {
             .iter()
             .map(|item| self.icon_source(&item.path))
             .collect();
+        let active_pairs: Vec<(String, String)> = items
+            .iter()
+            .zip(sources.iter())
+            .map(|(item, source)| (item.path.clone(), source.clone()))
+            .collect();
         let snapshot = process_snapshot_for_targets(sources.iter().map(String::as_str));
         let items = items
             .into_iter()
             .zip(sources.iter())
             .map(|(item, source_path)| {
                 LauncherItemView {
-                    icon: self.icon_for(source_path),
+                    icon: None,
                     running: resolve_running(source_path, &snapshot),
                     last_launched_at: item.last_launched_at,
                     id: item.id,
@@ -278,8 +292,8 @@ impl LauncherState {
             })
             .collect();
 
-        if !sources.is_empty() && !self.icons_pruned.swap(true, Ordering::Relaxed) {
-            let _ = prune_unused_icons(&self.dir, &sources);
+        if !active_pairs.is_empty() && !self.icons_pruned.swap(true, Ordering::Relaxed) {
+            let _ = prune_unused_icons(&self.dir, &active_pairs);
         }
 
         Ok(LauncherView {
@@ -512,6 +526,9 @@ fn next_item_order(store: &LauncherStore, category_id: &str) -> i64 {
 }
 
 fn path_exists(path: &str) -> bool {
+    if let Some(local) = extract_shell_appsfolder_local_path(path) {
+        return Path::new(local).exists();
+    }
     path.starts_with("shell:") || Path::new(path).exists()
 }
 
@@ -526,7 +543,34 @@ fn name_from_path(path: &str) -> String {
 
 #[tauri::command]
 pub fn get_launcher_state(state: State<'_, LauncherState>) -> Result<LauncherView, String> {
+    state.clear_failed_icons();
     state.view()
+}
+
+#[tauri::command]
+pub fn get_launcher_icons(
+    state: State<'_, LauncherState>,
+    ids: Vec<String>,
+) -> Result<HashMap<String, Option<String>>, String> {
+    let wanted: std::collections::HashSet<String> = ids.into_iter().collect();
+    if wanted.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let targets: Vec<(String, String)> = state.with_store(|store| {
+        Ok(store
+            .items
+            .iter()
+            .filter(|item| wanted.contains(&item.id))
+            .map(|item| (item.id.clone(), item.path.clone()))
+            .collect())
+    })?;
+    let mut out = HashMap::with_capacity(targets.len());
+    for (id, path) in targets {
+        let source = state.icon_source(&path);
+        let icon = state.icon_for(&path, &source);
+        out.insert(id, icon);
+    }
+    Ok(out)
 }
 
 #[tauri::command]
@@ -617,11 +661,17 @@ pub fn update_launcher_item(
         } else {
             name.trim().to_string()
         };
-        item.path = path;
+        item.path = path.clone();
         item.args = args.trim().to_string();
         item.category_id = category_id;
         Ok(())
     })?;
+    if let Ok(mut cache) = state.icon_cache.lock() {
+        cache.remove(&path);
+    }
+    if let Ok(mut resolved) = state.resolved_paths.lock() {
+        resolved.remove(&path);
+    }
     state.view()
 }
 
@@ -932,15 +982,29 @@ pub fn organize_launcher_items(
 
 fn prune_missing_items(store: &mut LauncherStore) -> usize {
     let before = store.items.len();
-    store
-        .items
-        .retain(|item| !can_preflight_missing(&item.path) || Path::new(&item.path).exists());
+    store.items.retain(|item| {
+        preflight_local_path(&item.path).is_none_or(|local| Path::new(local).exists())
+    });
     before - store.items.len()
 }
 
-fn can_preflight_missing(path: &str) -> bool {
+fn preflight_local_path(path: &str) -> Option<&str> {
     let trimmed = path.trim();
-    !trimmed.is_empty() && !trimmed.starts_with("shell:") && !trimmed.contains("://")
+    if trimmed.is_empty() || trimmed.contains("://") {
+        return None;
+    }
+    if let Some(local) = extract_shell_appsfolder_local_path(trimmed) {
+        return Some(local);
+    }
+    if trimmed.to_ascii_lowercase().starts_with("shell:") {
+        return None;
+    }
+    Some(trimmed)
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn can_preflight_missing(path: &str) -> bool {
+    preflight_local_path(path).is_some()
 }
 
 #[tauri::command]
@@ -954,14 +1018,16 @@ pub fn launch_launcher_item(
         store.items.iter().find(|item| item.id == id).cloned()
             .ok_or_else(|| "快捷方式不存在".to_string())
     })?;
-    if can_preflight_missing(&item.path) && !Path::new(&item.path).exists() {
-        let message = format!("找不到快捷方式目标：{}", item.path);
-        crate::logging::write(
-            "ERROR",
-            "launch.fail",
-            &format!("name={} path={} detail={message}", item.name, item.path),
-        );
-        return Err(message);
+    if let Some(local) = preflight_local_path(&item.path) {
+        if !Path::new(local).exists() {
+            let message = format!("找不到快捷方式目标：{}", item.path);
+            crate::logging::write(
+                "ERROR",
+                "launch.fail",
+                &format!("name={} path={} detail={message}", item.name, item.path),
+            );
+            return Err(message);
+        }
     }
 
     let now = current_millis();
@@ -1094,9 +1160,6 @@ fn desktop_icon_list() -> Option<windows_sys::Win32::Foundation::HWND> {
                     break;
                 }
             }
-        }
-        if shell.is_null() {
-            return None;
         }
         if shell.is_null() {
             return None;

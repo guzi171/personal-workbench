@@ -281,8 +281,15 @@ pub(super) fn organize_store(store: &mut LauncherStore) -> (usize, usize) {
     (removed, classified)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ShortcutMetadata {
+    pub(super) target: Option<String>,
+    pub(super) icon_path: Option<String>,
+    pub(super) icon_index: i32,
+}
+
 #[cfg(windows)]
-pub(super) fn resolve_shortcut_target(path: &str) -> Option<String> {
+pub(super) fn resolve_shortcut_metadata(path: &str) -> Option<ShortcutMetadata> {
     use std::ffi::c_void;
     use windows_sys::core::GUID;
     use windows_sys::Win32::Foundation::RPC_E_CHANGED_MODE;
@@ -306,6 +313,12 @@ pub(super) fn resolve_shortcut_target(path: &str) -> Option<String> {
         *mut WIN32_FIND_DATAW,
         u32,
     ) -> i32;
+    type GetIconLocation = unsafe extern "system" fn(
+        *mut c_void,
+        *mut u16,
+        i32,
+        *mut i32,
+    ) -> i32;
     type Load = unsafe extern "system" fn(*mut c_void, *const u16, u32) -> i32;
 
     #[repr(C)]
@@ -314,6 +327,19 @@ pub(super) fn resolve_shortcut_target(path: &str) -> Option<String> {
         add_ref: *const c_void,
         release: Release,
         get_path: GetPath,
+        get_id_list: *const c_void,
+        set_id_list: *const c_void,
+        get_description: *const c_void,
+        set_description: *const c_void,
+        get_working_directory: *const c_void,
+        set_working_directory: *const c_void,
+        get_arguments: *const c_void,
+        set_arguments: *const c_void,
+        get_hotkey: *const c_void,
+        set_hotkey: *const c_void,
+        get_show_cmd: *const c_void,
+        set_show_cmd: *const c_void,
+        get_icon_location: GetIconLocation,
     }
     #[repr(C)]
     struct ShellLinkObject {
@@ -368,7 +394,7 @@ pub(super) fn resolve_shortcut_target(path: &str) -> Option<String> {
                     .chain(std::iter::once(0))
                     .collect();
                 let loaded = ((*(*persist_object).vtable).load)(persist, wide.as_ptr(), STGM_READ);
-                let target = if loaded >= 0 {
+                let metadata = if loaded >= 0 {
                     let mut buffer = vec![0u16; 1024];
                     let mut find_data: WIN32_FIND_DATAW = std::mem::zeroed();
                     let read = ((*(*shell_object).vtable).get_path)(
@@ -378,18 +404,42 @@ pub(super) fn resolve_shortcut_target(path: &str) -> Option<String> {
                         &mut find_data,
                         0,
                     );
-                    if read >= 0 {
+                    let target = if read >= 0 {
                         let length = buffer.iter().position(|value| *value == 0).unwrap_or(buffer.len());
-                        let target = String::from_utf16(&buffer[..length]).ok()?;
-                        if target.trim().is_empty() { None } else { Some(target) }
+                        String::from_utf16(&buffer[..length])
+                            .ok()
+                            .filter(|value| !value.trim().is_empty())
                     } else {
                         None
-                    }
+                    };
+
+                    let mut icon_buf = vec![0u16; 1024];
+                    let mut icon_index: i32 = 0;
+                    let icon_read = ((*(*shell_object).vtable).get_icon_location)(
+                        shell,
+                        icon_buf.as_mut_ptr(),
+                        icon_buf.len() as i32,
+                        &mut icon_index,
+                    );
+                    let icon_path = if icon_read >= 0 {
+                        let length = icon_buf.iter().position(|value| *value == 0).unwrap_or(icon_buf.len());
+                        String::from_utf16(&icon_buf[..length])
+                            .ok()
+                            .filter(|value| !value.trim().is_empty())
+                    } else {
+                        None
+                    };
+
+                    Some(ShortcutMetadata {
+                        target,
+                        icon_path,
+                        icon_index,
+                    })
                 } else {
                     None
                 };
                 ((*(*persist_object).vtable).release)(persist);
-                target
+                metadata
             })();
             ((*(*shell_object).vtable).release)(shell);
             result
@@ -402,7 +452,11 @@ pub(super) fn resolve_shortcut_target(path: &str) -> Option<String> {
 }
 
 #[cfg(not(windows))]
-pub(super) fn resolve_shortcut_target(_path: &str) -> Option<String> {
+pub(super) fn resolve_shortcut_metadata(_path: &str) -> Option<ShortcutMetadata> {
     None
+}
+
+pub(super) fn resolve_shortcut_target(path: &str) -> Option<String> {
+    resolve_shortcut_metadata(path).and_then(|meta| meta.target)
 }
 

@@ -3,27 +3,113 @@ use std::path::Path;
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 
-use super::scan::resolve_shortcut_target;
+use super::scan::{resolve_shortcut_metadata, resolve_shortcut_target};
 
+#[cfg(windows)]
 use super::*;
+
+const MAX_ICON_DIM: u32 = 96;
+
+pub(super) fn extract_shell_appsfolder_local_path(path: &str) -> Option<&str> {
+    let trimmed = path.trim();
+    let prefix = "shell:appsfolder";
+    if trimmed.len() <= prefix.len() {
+        return None;
+    }
+    if !trimmed[..prefix.len()].eq_ignore_ascii_case(prefix) {
+        return None;
+    }
+    let rest = &trimmed[prefix.len()..];
+    let inner = rest.strip_prefix('\\').or_else(|| rest.strip_prefix('/'))?.trim();
+    let bytes = inner.as_bytes();
+    let is_drive = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/');
+    let is_unc = inner.starts_with("\\\\");
+    (is_drive || is_unc).then_some(inner)
+}
+
+pub(super) fn expand_env_vars(input: &str) -> String {
+    if !input.contains('%') {
+        return input.to_string();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after_start = &rest[start + 1..];
+        let Some(end) = after_start.find('%') else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let var_name = &after_start[..end];
+        if var_name.is_empty() {
+            out.push('%');
+        } else if let Some(val) = lookup_env_case_insensitive(var_name) {
+            out.push_str(&val);
+        } else {
+            out.push('%');
+            out.push_str(var_name);
+            out.push('%');
+        }
+        rest = &after_start[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn lookup_env_case_insensitive(name: &str) -> Option<String> {
+    if let Ok(value) = std::env::var(name) {
+        return Some(value);
+    }
+    std::env::vars()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value)
+}
+
+pub(super) fn parse_url_icon(path: &str) -> Option<(String, i32)> {
+    let text = fs::read_to_string(path).ok()?;
+    let mut icon_file: Option<String> = None;
+    let mut icon_index: i32 = 0;
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let value = value.trim();
+        if key.eq_ignore_ascii_case("IconFile") && !value.is_empty() {
+            icon_file = Some(expand_env_vars(value));
+        } else if key.eq_ignore_ascii_case("IconIndex") {
+            if let Ok(parsed) = value.parse::<i32>() {
+                icon_index = parsed;
+            }
+        }
+    }
+    icon_file.map(|file| (file, icon_index))
+}
+
 pub(super) fn icon_source_path(path: &str) -> String {
+    if let Some(local) = extract_shell_appsfolder_local_path(path) {
+        return local.to_string();
+    }
     if !path.to_ascii_lowercase().ends_with(".lnk") {
         return path.to_string();
     }
     resolve_shortcut_target(path).unwrap_or_else(|| path.to_string())
 }
 
-pub(super) fn icon_data_url(dir: &Path, path: &str) -> Option<String> {
+pub(super) fn icon_data_url(dir: &Path, original_path: &str, resolved_source: &str) -> Option<String> {
     #[cfg(windows)]
     {
-        let source_path = icon_source_path(path);
         let cache_dir = dir.join("launcher-icons");
         fs::create_dir_all(&cache_dir).ok()?;
-        let cache_file = cache_dir.join(format!("{}.png", icon_key(&source_path)));
+        let cache_file = cache_dir.join(icon_cache_filename(original_path, resolved_source));
         let bytes = match fs::read(&cache_file) {
             Ok(bytes) => bytes,
             Err(_) => {
-                let bytes = extract_icon_png(&source_path)?;
+                let bytes = extract_icon_png(original_path, resolved_source)?;
                 let _ = fs::write(&cache_file, &bytes);
                 bytes
             }
@@ -32,26 +118,26 @@ pub(super) fn icon_data_url(dir: &Path, path: &str) -> Option<String> {
     }
     #[cfg(not(windows))]
     {
-        let _ = (dir, path);
+        let _ = (dir, original_path, resolved_source);
         None
     }
 }
 
-pub(super) fn icon_cache_filename(source_path: &str) -> String {
-    format!("{}.png", icon_key(source_path))
+pub(super) fn icon_cache_filename(original_path: &str, resolved_source: &str) -> String {
+    format!("{}.png", icon_key(original_path, resolved_source))
 }
 
-pub(super) fn prune_unused_icons(dir: &Path, active_sources: &[String]) -> usize {
-    if active_sources.is_empty() {
+pub(super) fn prune_unused_icons(dir: &Path, active_pairs: &[(String, String)]) -> usize {
+    if active_pairs.is_empty() {
         return 0;
     }
     let cache_dir = dir.join("launcher-icons");
     let Ok(entries) = fs::read_dir(&cache_dir) else {
         return 0;
     };
-    let active_names: std::collections::HashSet<String> = active_sources
+    let active_names: std::collections::HashSet<String> = active_pairs
         .iter()
-        .map(|source| icon_cache_filename(source))
+        .map(|(original, source)| icon_cache_filename(original, source))
         .collect();
     let mut removed = 0;
     for entry in entries.flatten() {
@@ -73,21 +159,82 @@ pub(super) fn prune_unused_icons(dir: &Path, active_sources: &[String]) -> usize
     removed
 }
 
-fn icon_key(path: &str) -> String {
+fn icon_key(original_path: &str, resolved_source: &str) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in b"icon-v4:".iter().chain(path.as_bytes()) {
+    for byte in b"icon-v5:"
+        .iter()
+        .chain(original_path.as_bytes())
+        .chain(std::iter::once(&0u8))
+        .chain(resolved_source.as_bytes())
+    {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    if let Ok(metadata) = fs::metadata(path) {
-        if let Ok(modified) = metadata.modified() {
-            if let Ok(duration) = modified.duration_since(std::time::UNIX_EPOCH) {
-                hash ^= duration.as_secs();
-                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    for candidate in [original_path, resolved_source] {
+        if let Ok(metadata) = fs::metadata(candidate) {
+            if let Ok(modified) = metadata.modified() {
+                if let Ok(duration) = modified.duration_since(std::time::UNIX_EPOCH) {
+                    hash ^= duration.as_secs();
+                    hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+                }
             }
         }
     }
     format!("{hash:016x}")
+}
+
+pub(super) fn downscale_rgba(width: u32, height: u32, rgba: &[u8], max_dim: u32) -> (u32, u32, Vec<u8>) {
+    if width == 0 || height == 0 || (width <= max_dim && height <= max_dim) {
+        return (width, height, rgba.to_vec());
+    }
+    let (dst_w, dst_h) = if width >= height {
+        let h = ((u64::from(height) * u64::from(max_dim) + u64::from(width) / 2) / u64::from(width))
+            .max(1) as u32;
+        (max_dim, h)
+    } else {
+        let w = ((u64::from(width) * u64::from(max_dim) + u64::from(height) / 2) / u64::from(height))
+            .max(1) as u32;
+        (w, max_dim)
+    };
+    let mut out = vec![0u8; (dst_w * dst_h * 4) as usize];
+    for dy in 0..dst_h {
+        let sy0 = (dy as u64 * height as u64 / dst_h as u64) as u32;
+        let sy1 = (((dy + 1) as u64 * height as u64).div_ceil(dst_h as u64) as u32)
+            .max(sy0 + 1)
+            .min(height);
+        for dx in 0..dst_w {
+            let sx0 = (dx as u64 * width as u64 / dst_w as u64) as u32;
+            let sx1 = (((dx + 1) as u64 * width as u64).div_ceil(dst_w as u64) as u32)
+                .max(sx0 + 1)
+                .min(width);
+            let mut sum_r: u64 = 0;
+            let mut sum_g: u64 = 0;
+            let mut sum_b: u64 = 0;
+            let mut sum_a: u64 = 0;
+            let mut count: u64 = 0;
+            for sy in sy0..sy1 {
+                let row = (sy * width) as usize;
+                for sx in sx0..sx1 {
+                    let idx = (row + sx as usize) * 4;
+                    let a = u64::from(rgba[idx + 3]);
+                    sum_r += u64::from(rgba[idx]) * a;
+                    sum_g += u64::from(rgba[idx + 1]) * a;
+                    sum_b += u64::from(rgba[idx + 2]) * a;
+                    sum_a += a;
+                    count += 1;
+                }
+            }
+            let out_idx = ((dy * dst_w + dx) * 4) as usize;
+            let avg_a = if count > 0 { (sum_a + count / 2) / count } else { 0 };
+            if sum_a > 0 {
+                out[out_idx] = ((sum_r + sum_a / 2) / sum_a).min(255) as u8;
+                out[out_idx + 1] = ((sum_g + sum_a / 2) / sum_a).min(255) as u8;
+                out[out_idx + 2] = ((sum_b + sum_a / 2) / sum_a).min(255) as u8;
+                out[out_idx + 3] = avg_a.min(255) as u8;
+            }
+        }
+    }
+    (dst_w, dst_h, out)
 }
 
 #[cfg(windows)]
@@ -148,8 +295,30 @@ unsafe fn hbitmap_to_png(
         {
             return None;
         }
+        let mut any_alpha = false;
+        let mut any_color = false;
         for pixel in pixels.chunks_exact_mut(4) {
             pixel.swap(0, 2);
+            if pixel[3] > 0 {
+                any_alpha = true;
+            }
+            if pixel[0] > 0 || pixel[1] > 0 || pixel[2] > 0 {
+                any_color = true;
+            }
+        }
+        if !any_alpha && any_color {
+            for pixel in pixels.chunks_exact_mut(4) {
+                pixel[3] = 255;
+            }
+        } else if any_alpha {
+            for pixel in pixels.chunks_exact_mut(4) {
+                let a = u32::from(pixel[3]);
+                if a > 0 && a < 255 {
+                    pixel[0] = ((u32::from(pixel[0]) * 255 + a / 2) / a).min(255) as u8;
+                    pixel[1] = ((u32::from(pixel[1]) * 255 + a / 2) / a).min(255) as u8;
+                    pixel[2] = ((u32::from(pixel[2]) * 255 + a / 2) / a).min(255) as u8;
+                }
+            }
         }
         encode_png(width as u32, height as u32, &pixels)
     })();
@@ -211,7 +380,7 @@ fn extract_item_image_png(path: &str) -> Option<Vec<u8>> {
             let mut bitmap: HBITMAP = std::ptr::null_mut();
             let read = ((*(*object).vtable).get_image)(
                 factory,
-                SIZE { cx: 256, cy: 256 },
+                SIZE { cx: 128, cy: 128 },
                 SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK | SIIGBF_SCALEUP,
                 &mut bitmap,
             );
@@ -231,7 +400,7 @@ fn extract_item_image_png(path: &str) -> Option<Vec<u8>> {
 }
 
 #[cfg(windows)]
-fn extract_private_icon_png(path: &str) -> Option<Vec<u8>> {
+fn extract_private_icon_png(path: &str, icon_index: i32) -> Option<Vec<u8>> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, PrivateExtractIconsW};
 
     let wide: Vec<u16> = OsStr::new(path)
@@ -241,7 +410,7 @@ fn extract_private_icon_png(path: &str) -> Option<Vec<u8>> {
     let mut icon = std::ptr::null_mut();
     let mut icon_id = 0u32;
     let count = unsafe {
-        PrivateExtractIconsW(wide.as_ptr(), 0, 256, 256, &mut icon, &mut icon_id, 1, 0)
+        PrivateExtractIconsW(wide.as_ptr(), icon_index, 128, 128, &mut icon, &mut icon_id, 1, 0)
     };
     if count == 0 || icon.is_null() {
         return None;
@@ -254,26 +423,16 @@ fn extract_private_icon_png(path: &str) -> Option<Vec<u8>> {
 }
 
 #[cfg(windows)]
-fn extract_icon_png(path: &str) -> Option<Vec<u8>> {
+fn extract_shgetfileinfo_png(path: &str) -> Option<Vec<u8>> {
     use windows_sys::Win32::UI::Shell::{
-        SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON,
+        SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::DestroyIcon;
-
-    const SHGFI_JUMBOICON: u32 = 4;
 
     let wide: Vec<u16> = OsStr::new(path)
         .encode_wide()
         .chain(std::iter::once(0))
         .collect();
-    if !path.starts_with("shell:") {
-        if let Some(png) = extract_private_icon_png(path) {
-            return Some(png);
-        }
-    }
-    if let Some(png) = extract_item_image_png(path) {
-        return Some(png);
-    }
     let mut info: SHFILEINFOW = unsafe { std::mem::zeroed() };
     let result = unsafe {
         SHGetFileInfoW(
@@ -281,7 +440,7 @@ fn extract_icon_png(path: &str) -> Option<Vec<u8>> {
             0,
             &mut info,
             std::mem::size_of::<SHFILEINFOW>() as u32,
-            SHGFI_ICON | SHGFI_JUMBOICON,
+            SHGFI_ICON | SHGFI_LARGEICON,
         )
     };
     if result == 0 || info.hIcon.is_null() {
@@ -292,6 +451,94 @@ fn extract_icon_png(path: &str) -> Option<Vec<u8>> {
         DestroyIcon(info.hIcon);
     }
     png
+}
+
+#[cfg(windows)]
+fn extract_single_path_png(path: &str) -> Option<Vec<u8>> {
+    if !path.starts_with("shell:") {
+        if let Some(png) = extract_private_icon_png(path, 0) {
+            return Some(png);
+        }
+    }
+    if let Some(png) = extract_item_image_png(path) {
+        return Some(png);
+    }
+    if !path.starts_with("shell:") {
+        return extract_shgetfileinfo_png(path);
+    }
+    None
+}
+
+#[cfg(windows)]
+fn extract_icon_png(original_path: &str, resolved_source: &str) -> Option<Vec<u8>> {
+    let lower_orig = original_path.to_ascii_lowercase();
+
+    if lower_orig.ends_with(".lnk") {
+        if let Some(meta) = resolve_shortcut_metadata(original_path) {
+            if let Some(icon_loc) = meta.icon_path {
+                let expanded = expand_env_vars(&icon_loc);
+                if Path::new(&expanded).exists() {
+                    if let Some(png) = extract_private_icon_png(&expanded, meta.icon_index) {
+                        return Some(png);
+                    }
+                    if let Some(png) = extract_item_image_png(&expanded) {
+                        return Some(png);
+                    }
+                }
+            }
+            if let Some(target) = meta.target {
+                if Path::new(&target).exists() {
+                    if let Some(png) = extract_single_path_png(&target) {
+                        return Some(png);
+                    }
+                }
+            }
+        }
+        // Fallback to the .lnk file's own shell icon
+        if Path::new(original_path).exists() {
+            if let Some(png) = extract_item_image_png(original_path) {
+                return Some(png);
+            }
+            if let Some(png) = extract_shgetfileinfo_png(original_path) {
+                return Some(png);
+            }
+        }
+        return None;
+    }
+
+    if lower_orig.ends_with(".url") {
+        if let Some((icon_file, icon_index)) = parse_url_icon(original_path) {
+            if Path::new(&icon_file).exists() {
+                if let Some(png) = extract_private_icon_png(&icon_file, icon_index) {
+                    return Some(png);
+                }
+            }
+        }
+        if Path::new(original_path).exists() {
+            if let Some(png) = extract_item_image_png(original_path) {
+                return Some(png);
+            }
+            return extract_shgetfileinfo_png(original_path);
+        }
+        return None;
+    }
+
+    if let Some(local) = extract_shell_appsfolder_local_path(original_path) {
+        if Path::new(local).exists() {
+            if let Some(png) = extract_single_path_png(local) {
+                return Some(png);
+            }
+        }
+        return extract_item_image_png(original_path);
+    }
+
+    if resolved_source != original_path && Path::new(resolved_source).exists() {
+        if let Some(png) = extract_single_path_png(resolved_source) {
+            return Some(png);
+        }
+    }
+
+    extract_single_path_png(original_path)
 }
 
 #[cfg(windows)]
@@ -453,14 +700,14 @@ unsafe fn hicon_to_png(
 }
 
 fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+    let (out_w, out_h, scaled) = downscale_rgba(width, height, rgba, MAX_ICON_DIM);
     let mut output = Vec::new();
     {
-        let mut encoder = png::Encoder::new(&mut output, width, height);
+        let mut encoder = png::Encoder::new(&mut output, out_w, out_h);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
         let mut writer = encoder.write_header().ok()?;
-        writer.write_image_data(rgba).ok()?;
+        writer.write_image_data(&scaled).ok()?;
     }
     Some(output)
 }
-

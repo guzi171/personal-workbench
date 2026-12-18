@@ -1,5 +1,8 @@
 use super::*;
-use super::icons::{icon_cache_filename, icon_source_path, prune_unused_icons};
+use super::icons::{
+    downscale_rgba, expand_env_vars, extract_shell_appsfolder_local_path, icon_cache_filename,
+    icon_source_path, parse_url_icon, prune_unused_icons,
+};
 use super::process::{is_target_running, process_snapshot_for_targets, resolve_running, target_image_names, ProcessSnapshot};
 use super::scan::{organize_store, should_skip, suggest_category};
 
@@ -500,7 +503,7 @@ use super::scan::{organize_store, should_skip, suggest_category};
         let cache_dir = dir.path().join("launcher-icons");
         fs::create_dir_all(&cache_dir).unwrap();
         let keep_source = dir.path().join("keep.exe").display().to_string();
-        let keep_file = cache_dir.join(icon_cache_filename(&keep_source));
+        let keep_file = cache_dir.join(icon_cache_filename(&keep_source, &keep_source));
         let orphan_file = cache_dir.join("orphan-deadbeef.png");
         let note_file = cache_dir.join("readme.txt");
         fs::write(&keep_file, b"png1").unwrap();
@@ -510,7 +513,7 @@ use super::scan::{organize_store, should_skip, suggest_category};
         assert_eq!(prune_unused_icons(dir.path(), &[]), 0);
         assert!(orphan_file.exists());
 
-        let removed = prune_unused_icons(dir.path(), &[keep_source]);
+        let removed = prune_unused_icons(dir.path(), &[(keep_source.clone(), keep_source)]);
         assert_eq!(removed, 1);
         assert!(keep_file.exists());
         assert!(!orphan_file.exists());
@@ -521,7 +524,11 @@ use super::scan::{organize_store, should_skip, suggest_category};
     fn preflight_missing_only_checks_local_paths() {
         assert!(can_preflight_missing("C:/Apps/Code.exe"));
         assert!(can_preflight_missing("C:/Links/App.lnk"));
+        assert!(can_preflight_missing(
+            "shell:AppsFolder\\C:\\Users\\demo\\AppData\\Local\\Programs\\WorkDaddy\\WorkDaddyLauncher.exe"
+        ));
         assert!(!can_preflight_missing("shell:AppsFolder/demo"));
+        assert!(!can_preflight_missing("shell:AppsFolder\\Claude_pzs8sxrjxfjjc!Claude"));
         assert!(!can_preflight_missing("https://claude.ai"));
         assert!(!can_preflight_missing("   "));
     }
@@ -532,6 +539,11 @@ use super::scan::{organize_store, should_skip, suggest_category};
         let live_exe = dir.path().join("live.exe");
         fs::write(&live_exe, b"exe").unwrap();
         let dead_lnk = dir.path().join("dead.lnk");
+        let dead_shell_exe = format!(
+            "shell:AppsFolder\\{}",
+            dir.path().join("missing-workdaddy.exe").display()
+        );
+        let live_shell_exe = format!("shell:AppsFolder\\{}", live_exe.display());
 
         let mut store = LauncherStore {
             version: 1,
@@ -540,14 +552,80 @@ use super::scan::{organize_store, should_skip, suggest_category};
                 LauncherItem { id: "live".into(), name: "Live".into(), path: live_exe.to_string_lossy().into_owned(), args: String::new(), category_id: "apps".into(), pinned: false, order: 0, last_launched_at: 0 },
                 LauncherItem { id: "dead".into(), name: "Dead".into(), path: dead_lnk.to_string_lossy().into_owned(), args: String::new(), category_id: "apps".into(), pinned: false, order: 1, last_launched_at: 0 },
                 LauncherItem { id: "shell".into(), name: "Claude".into(), path: "shell:AppsFolder\\Claude".into(), args: String::new(), category_id: "apps".into(), pinned: false, order: 2, last_launched_at: 0 },
+                LauncherItem { id: "dead-shell-exe".into(), name: "WorkDaddy".into(), path: dead_shell_exe, args: String::new(), category_id: "apps".into(), pinned: false, order: 3, last_launched_at: 0 },
+                LauncherItem { id: "live-shell-exe".into(), name: "LiveShell".into(), path: live_shell_exe, args: String::new(), category_id: "apps".into(), pinned: false, order: 4, last_launched_at: 0 },
             ],
             imported_jianqi: true,
             manual_categories: Vec::new(),
         };
 
         let removed = prune_missing_items(&mut store);
-        assert_eq!(removed, 1);
-        assert_eq!(store.items.len(), 2);
+        assert_eq!(removed, 2);
+        assert_eq!(store.items.len(), 3);
         assert!(store.items.iter().any(|item| item.id == "live"));
         assert!(store.items.iter().any(|item| item.id == "shell"));
+        assert!(store.items.iter().any(|item| item.id == "live-shell-exe"));
+    }
+
+    #[test]
+    fn extracts_local_path_from_shell_appsfolder_wrapper_only() {
+        assert_eq!(
+            extract_shell_appsfolder_local_path("shell:AppsFolder\\C:\\Apps\\Tool.exe"),
+            Some("C:\\Apps\\Tool.exe")
+        );
+        assert_eq!(
+            extract_shell_appsfolder_local_path("SHELL:appsfolder\\D:/Tools/App.exe"),
+            Some("D:/Tools/App.exe")
+        );
+        assert_eq!(
+            extract_shell_appsfolder_local_path("shell:AppsFolder\\ByteDance.TraeCN"),
+            None
+        );
+        assert_eq!(extract_shell_appsfolder_local_path("C:\\Apps\\Tool.exe"), None);
+    }
+
+    #[test]
+    fn expands_windows_style_env_vars_in_icon_locations() {
+        std::env::set_var("STUDY_BOARD_TEST_DIR", "C:\\TestRoot");
+        assert_eq!(
+            expand_env_vars("%STUDY_BOARD_TEST_DIR%\\app.ico"),
+            "C:\\TestRoot\\app.ico"
+        );
+        assert_eq!(
+            expand_env_vars("%study_board_test_dir%\\app.ico"),
+            "C:\\TestRoot\\app.ico"
+        );
+        assert_eq!(
+            expand_env_vars("%NONEXISTENT_VAR_999%\\app.ico"),
+            "%NONEXISTENT_VAR_999%\\app.ico"
+        );
+    }
+
+    #[test]
+    fn parses_url_shortcut_icon_file_and_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let url_file = dir.path().join("demo.url");
+        fs::write(
+            &url_file,
+            "[InternetShortcut]\r\nURL=https://example.com\r\nIconFile=C:\\Icons\\demo.ico\r\nIconIndex=2\r\n",
+        )
+        .unwrap();
+        assert_eq!(
+            parse_url_icon(&url_file.to_string_lossy()),
+            Some(("C:\\Icons\\demo.ico".to_string(), 2))
+        );
+    }
+
+    #[test]
+    fn downscales_oversized_rgba_icons_preserving_color_and_bounds() {
+        let src = vec![200u8; 256 * 256 * 4];
+        let (w, h, out) = downscale_rgba(256, 256, &src, 96);
+        assert_eq!((w, h), (96, 96));
+        assert_eq!(out.len(), 96 * 96 * 4);
+        assert_eq!(&out[0..4], &[200, 200, 200, 200]);
+
+        let small = vec![100u8; 48 * 48 * 4];
+        let (sw, sh, sout) = downscale_rgba(48, 48, &small, 96);
+        assert_eq!((sw, sh), (48, 48));
+        assert_eq!(sout, small);
     }

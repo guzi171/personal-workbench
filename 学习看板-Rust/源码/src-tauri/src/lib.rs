@@ -113,6 +113,7 @@ pub fn run() {
             commands::get_autostart,
             commands::set_autostart,
             launcher::get_launcher_state,
+            launcher::get_launcher_icons,
             launcher::get_launcher_running,
             launcher::get_launcher_recent,
             launcher::add_launcher_item,
