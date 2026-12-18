@@ -582,10 +582,10 @@ export default function App() {
     setSettingsView,
   });
 
-  const openManual = () => {
+  const openManual = useCallback(() => {
     setManualDefault(toDatetimeLocal(Date.now() - 30 * 60_000));
     setManualOpen(true);
-  };
+  }, []);
 
   const handleDeleteSession = async (session: StudySession) => {
     const ok = await data.deleteSession(session.id);
@@ -672,7 +672,7 @@ export default function App() {
       );
       if (!confirmed) return;
       await restoreBackup(path);
-      void launcher.refresh().catch(() => undefined);
+      void launcher.reload().catch(() => undefined);
       noteDrafts.setEditingId(null);
       noteDrafts.setEditDraft('');
       noteDrafts.setError('');
@@ -759,7 +759,7 @@ export default function App() {
         openManual,
         openSettings: () => setSettingsView('overview'),
       }),
-    [data, handleNavigate, requestEnd, openManual],
+    [data.timer.status, data.toggleTimer, handleNavigate, requestEnd, openManual],
   );
 
   return (

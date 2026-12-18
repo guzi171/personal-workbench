@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ArrowDownToLine, RefreshCw } from 'lucide-react';
 import type { TimerStatus, ToastTone } from '../../types';
 import {
@@ -33,6 +33,12 @@ export function UpdateSection({
   const [installing, setInstalling] = useState(false);
   const [result, setResult] = useState<UpdateCheckResult | null>(initialUpdate);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (initialUpdate) {
+      setResult((current) => current ?? initialUpdate);
+    }
+  }, [initialUpdate]);
 
   const handleCheck = async () => {
     if (!isTauri()) {

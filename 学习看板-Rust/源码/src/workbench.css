@@ -4623,7 +4623,7 @@ body:has(.mini-timer) #root {
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--surface);
-  color: var(--text-muted);
+  color: var(--text-secondary);
 }
 
 .notes-search:focus-within {
@@ -4648,13 +4648,13 @@ body:has(.mini-timer) #root {
   border: 0;
   border-radius: 4px;
   background: transparent;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   cursor: pointer;
 }
 
 .notes-search-clear:hover {
   color: var(--text);
-  background: var(--surface-2);
+  background: var(--surface-muted);
 }
 
 .note-card.is-pinned {
@@ -4696,7 +4696,7 @@ body:has(.mini-timer) #root {
   height: 10px;
   overflow: hidden;
   border-radius: 999px;
-  background: var(--surface-2);
+  background: var(--surface-muted);
   gap: 2px;
 }
 
@@ -4719,7 +4719,7 @@ body:has(.mini-timer) #root {
   gap: 10px;
   padding: 6px 10px;
   border-radius: 8px;
-  background: var(--surface-2);
+  background: var(--surface-soft);
   font-size: 12px;
 }
 
@@ -4751,7 +4751,7 @@ body:has(.mini-timer) #root {
 }
 
 .breakdown-val small {
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font-size: 11px;
 }
 
@@ -4779,8 +4779,8 @@ body:has(.mini-timer) #root {
 .update-mode-tag {
   padding: 1px 7px;
   border-radius: 999px;
-  background: var(--surface-2);
-  color: var(--text-muted);
+  background: var(--surface-muted);
+  color: var(--text-secondary);
   font-size: 11px;
 }
 
@@ -4788,6 +4788,6 @@ body:has(.mini-timer) #root {
   margin: 6px 0 0;
   font-size: 12px;
   line-height: 1.5;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   white-space: pre-wrap;
 }

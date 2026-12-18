@@ -226,7 +226,7 @@ export function LaunchPage({
   }, [categories, category]);
 
   useEffect(() => {
-    if (filtered.length === 0) {
+    if (displayItems.length === 0) {
       setActiveItemId(null);
       return;
     }
