@@ -75,11 +75,17 @@ jobs:
           $installerSha = (Get-FileHash $installerDst -Algorithm SHA256).Hash.ToLowerInvariant()
           $repo = $env:GITHUB_REPOSITORY
 
+          $notes = "个人工作台 $shortTag 发布"
+          if ($env:GITHUB_REF -like "refs/tags/v*") {
+            $tagNotes = (git tag -l --format='%(contents)' $env:GITHUB_REF_NAME | Out-String).Trim()
+            if ($tagNotes) { $notes = $tagNotes }
+          }
+
           $manifest = [ordered]@{
             version = $version
             tag = $shortTag
             publishedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
-            notes = "个人工作台 $shortTag 发布"
+            notes = $notes
             portable = [ordered]@{
               url = "https://github.com/$repo/releases/download/$shortTag/personal-workbench-portable.exe"
               sha256 = $portableSha
@@ -116,4 +122,11 @@ jobs:
           $portable = Join-Path $stage "personal-workbench-portable.exe"
           $installer = Join-Path $stage "personal-workbench-setup.exe"
           $manifest = Join-Path $stage "latest.json"
-          gh release create $tag $portable $installer $manifest --title "个人工作台 $tag" --generate-notes
+          $notesFile = Join-Path $stage "release-notes.md"
+          $tagNotes = (git tag -l --format='%(contents)' $tag | Out-String).Trim()
+          if ($tagNotes) {
+            [System.IO.File]::WriteAllText($notesFile, $tagNotes, [System.Text.UTF8Encoding]::new($false))
+            gh release create $tag $portable $installer $manifest --title "个人工作台 $tag" --notes-file $notesFile
+          } else {
+            gh release create $tag $portable $installer $manifest --title "个人工作台 $tag" --generate-notes
+          }
