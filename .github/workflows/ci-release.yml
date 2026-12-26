@@ -118,6 +118,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = $env:GITHUB_REF_NAME
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release $tag already exists (published locally); skipping duplicate creation."
+            exit 0
+          }
           $stage = Join-Path (Get-Location) "dist\release-stage"
           $portable = Join-Path $stage "personal-workbench-portable.exe"
           $installer = Join-Path $stage "personal-workbench-setup.exe"
