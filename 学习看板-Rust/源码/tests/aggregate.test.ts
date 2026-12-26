@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import { buildDailyAggregates, buildHeatmap, getRangeBounds, getRangeStats, getStreak, overlapMs, sessionsInBounds } from '../src/lib/aggregate.ts';
-import type { StudySession } from '../src/types.ts';
+import { buildDailyAggregates, buildHeatmap, getRangeBounds, getRangeStats, getStreak, getTodayMinutes, getWeekMinutes, overlapMs, sessionsInBounds, withLiveTimerSession } from '../src/lib/aggregate.ts';
+import type { StudySession, TimerState } from '../src/types.ts';
 
 test('暂停时间不计入跨日学习统计，旧记录仍按原有区间分配', () => {
   const midnight = new Date(2026, 10, 28).getTime();
@@ -55,4 +55,79 @@ test('午夜不漏算且不会将次日记录并入当日', () => {
   assert.equal(bounds.endTs, midnight);
   assert.deepEqual(sessionsInBounds([before, after], bounds), [before]);
   assert.equal(buildDailyAggregates([before, after], bounds, [])[0].totalMin, 1000 / 60_000);
+});
+
+test('实时计时时长计入今日、本周与连续天数统计且不计入暂停空白', () => {
+  const dayStart = new Date(2026, 11, 26, 0, 0, 0).getTime();
+  const now = dayStart + 15 * 3_600_000;
+  const saved: StudySession[] = [
+    {
+      id: 'saved-1',
+      subjectId: 'embedded',
+      startTs: dayStart + 9 * 3_600_000,
+      endTs: dayStart + 9.5 * 3_600_000,
+      ms: 30 * 60_000,
+      source: 'timer',
+    },
+  ];
+  const idleTimer: TimerState = {
+    status: 'idle',
+    subjectId: 'embedded',
+    taskId: null,
+    accumulatedMs: 0,
+    startedAt: null,
+  };
+  assert.strictEqual(withLiveTimerSession(saved, idleTimer, now), saved);
+
+  const runningTimer: TimerState = {
+    status: 'running',
+    subjectId: 'embedded',
+    taskId: null,
+    accumulatedMs: 60 * 60_000,
+    startedAt: now - 30 * 60_000,
+    activeSpans: [
+      { startTs: dayStart + 10 * 3_600_000, endTs: dayStart + 11 * 3_600_000 },
+    ],
+  };
+  const live = withLiveTimerSession(saved, runningTimer, now);
+  assert.equal(live.length, 2);
+  assert.equal(getTodayMinutes(live, now), 120);
+  assert.equal(getWeekMinutes(live, now), 120);
+  assert.equal(getStreak(live, now), 1);
+
+  const pausedTimer: TimerState = {
+    status: 'paused',
+    subjectId: 'embedded',
+    taskId: null,
+    accumulatedMs: 45 * 60_000,
+    startedAt: null,
+    activeSpans: [
+      { startTs: dayStart + 12 * 3_600_000, endTs: dayStart + 12.75 * 3_600_000 },
+    ],
+  };
+  const livePaused = withLiveTimerSession(saved, pausedTimer, now);
+  assert.equal(getTodayMinutes(livePaused, now), 75);
+
+  const crossMidnightTimer: TimerState = {
+    status: 'running',
+    subjectId: 'embedded',
+    taskId: null,
+    accumulatedMs: 0,
+    startedAt: dayStart - 20 * 60_000,
+    activeSpans: [],
+  };
+  const crossNow = dayStart + 10 * 60_000;
+  const liveCross = withLiveTimerSession([], crossMidnightTimer, crossNow);
+  assert.equal(getTodayMinutes(liveCross, crossNow), 10);
+  assert.equal(getWeekMinutes(liveCross, crossNow), 30);
+
+  const legacyRunningTimer: TimerState = {
+    status: 'running',
+    subjectId: 'embedded',
+    taskId: null,
+    accumulatedMs: 5 * 3_600_000,
+    startedAt: now - 30 * 60_000,
+  };
+  const liveLegacy = withLiveTimerSession([], legacyRunningTimer, now);
+  assert.equal(getTodayMinutes(liveLegacy, now), 330);
 });

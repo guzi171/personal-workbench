@@ -143,6 +143,8 @@ pub struct TimerState {
     pub task_id: Option<String>,
     pub accumulated_ms: i64,
     pub started_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_spans: Vec<ActiveSpan>,
 }
 
 impl Default for TimerState {
@@ -153,6 +155,7 @@ impl Default for TimerState {
             task_id: None,
             accumulated_ms: 0,
             started_at: None,
+            active_spans: Vec::new(),
         }
     }
 }

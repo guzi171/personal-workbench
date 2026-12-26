@@ -8,6 +8,7 @@ import {
   getStreak,
   getWeekMinutes,
   sessionsInBounds,
+  withLiveTimerSession,
 } from '../lib/aggregate';
 import {
   addDays,
@@ -30,7 +31,7 @@ import { TopicPicker } from '../components/TopicPicker';
 import { CountdownPicker } from '../components/CountdownPicker';
 import { LiveTime } from '../components/LiveTime';
 import { countdownTargetMs, formatCountdownLabel } from '../lib/countdown';
-import { autoTimerHint, autoTimerStatusLabel } from '../lib/autoTimer';
+import { autoTimerStatusLabel } from '../lib/autoTimer';
 import type { WorkbenchView } from '../shell/Sidebar';
 
 interface TodayPageProps {
@@ -81,18 +82,22 @@ export function TodayPage({
   onSwitchSubject,
   onLaunchItem,
 }: TodayPageProps) {
+  const liveSessions = useMemo(
+    () => withLiveTimerSession(data.sessions, data.timer, now),
+    [data.sessions, data.timer, now],
+  );
   const weekMin = useMemo(
-    () => getWeekMinutes(data.sessions, now),
-    [data.sessions, now],
+    () => getWeekMinutes(liveSessions, now),
+    [liveSessions, now],
   );
   const streak = useMemo(
     () =>
       getStreak(
-        data.sessions,
+        liveSessions,
         now,
         data.settings.goalMode === 'daily' ? data.settings.restWeekdays : [],
       ),
-    [data.sessions, data.settings, now],
+    [liveSessions, data.settings, now],
   );
 
   const weeklyTarget =
@@ -100,18 +105,15 @@ export function TodayPage({
       ? data.settings.weeklyGoalMin
       : data.settings.dailyGoalMin *
         Math.max(1, 7 - data.settings.restWeekdays.length);
-  const weekProgress =
-    weeklyTarget > 0 ? Math.min(1, weekMin / weeklyTarget) : 0;
-  const weekPercent = Math.round(weekProgress * 100);
 
   const weekDays = useMemo(() => {
     const weekStart = startOfWeekMonday(now);
     return buildDailyAggregates(
-      data.sessions,
+      liveSessions,
       { startTs: weekStart, endTs: addDays(weekStart, 7) },
       data.subjects,
     );
-  }, [data.sessions, data.subjects, now]);
+  }, [liveSessions, data.subjects, now]);
 
   const targetDay =
     data.settings.goalMode === 'daily'
@@ -121,6 +123,13 @@ export function TodayPage({
   const weekTotal = weekDays.reduce((sum, day) => sum + day.totalMin, 0);
   const todayKey = dateKey(now);
   const todayMin = weekDays.find((day) => day.key === todayKey)?.totalMin ?? 0;
+
+  const isDailyGoal = data.settings.goalMode === 'daily';
+  const goalCurrent = isDailyGoal ? todayMin : weekMin;
+  const goalTarget = isDailyGoal ? data.settings.dailyGoalMin : weeklyTarget;
+  const goalLabel = isDailyGoal ? '今日' : '本周';
+  const goalProgress = goalTarget > 0 ? Math.min(1, goalCurrent / goalTarget) : 0;
+  const goalPercent = Math.round(goalProgress * 100);
 
   const recent = useMemo(
     () => [...data.sessions].sort((a, b) => b.startTs - a.startTs).slice(0, 3),
@@ -186,26 +195,30 @@ export function TodayPage({
         : '开始专注';
   const PrimaryIcon = data.timer.status === 'running' ? Pause : Play;
   const statusLabel = data.autoTimer
-    ? autoTimerStatusLabel(data.autoTimerState)
+    ? data.autoTimerState === 'tracking'
+      ? '计时中'
+      : autoTimerStatusLabel(data.autoTimerState)
     : STATUS_COPY[data.timer.status];
-  const autoHint = autoTimerHint(data.autoTimerState, data.subjects.length > 0);
+
+  const inlineNotice =
+    data.subjects.length === 0
+      ? '请先添加学习内容'
+      : data.autoTimer
+        ? data.autoTimerState === 'idle_paused'
+          ? '5 分钟无操作已暂停，操作电脑即继续'
+          : data.autoTimerState === 'manual_paused'
+            ? '已手动暂停，点击继续恢复'
+            : data.autoTimerState === 'waiting'
+              ? '操作电脑即可自动开始'
+              : null
+        : null;
 
   return (
     <div className="wb-page">
       <header className="wb-page-head">
         <div>
           <h1>今天</h1>
-          <p>{formatDateCN(now, true)} · 今日已专注 {formatMinutesCN(todayMin)} · 本周 {formatMinutesCN(weekMin)}</p>
-        </div>
-        <div className="wb-head-aside">
-          <button
-            type="button"
-            className="wb-btn wb-btn-ghost"
-            onClick={() => onNavigate('review')}
-          >
-            查看回顾
-            <ArrowRight size={14} aria-hidden="true" />
-          </button>
+          <p>{formatDateCN(now, true)} {formatWeekdayCN(now)} · 今日已专注 {formatMinutesCN(todayMin)}</p>
         </div>
       </header>
 
@@ -256,34 +269,16 @@ export function TodayPage({
             }
           />
 
-          <div className="today-caption-group">
-            <p className="today-caption">
-              {data.settings.goalMode === 'weekly'
-                ? weekMin >= weeklyTarget
-                  ? `本周目标 ${formatMinutesCN(weeklyTarget)} · 已达标`
-                  : `本周目标 ${formatMinutesCN(weeklyTarget)} · 还差 ${formatMinutesCN(
-                      weeklyTarget - weekMin,
-                    )}`
-                : `今日目标 ${formatMinutesCN(data.settings.dailyGoalMin)}`}
+          {inlineNotice ? (
+            <p className="today-caption today-caption-mode is-auto" data-auto-state={data.autoTimerState}>
+              {inlineNotice}
             </p>
-            {data.autoTimer ? (
-              <p className="today-caption today-caption-mode is-auto" data-auto-state={data.autoTimerState}>
-                {autoHint}
-              </p>
-            ) : countdownMinutes > 0 ? (
-              <p className="today-caption today-caption-mode">
-                倒计时 {formatCountdownLabel(countdownMinutes)}
-                {data.timer.status !== 'idle' ? (
-                  <>
-                    {' · 已专注 '}
-                    <LiveTime timer={data.timer} className="inline-elapsed" />
-                  </>
-                ) : (
-                  '，结束会自动暂停并弹出保存。'
-                )}
-              </p>
-            ) : null}
-          </div>
+          ) : !data.autoTimer && countdownMinutes > 0 && data.timer.status !== 'idle' ? (
+            <p className="today-caption today-caption-mode">
+              倒计时 {formatCountdownLabel(countdownMinutes)} · 已专注{' '}
+              <LiveTime timer={data.timer} className="inline-elapsed" />
+            </p>
+          ) : null}
 
           <div className="today-actions">
             <button
@@ -295,27 +290,28 @@ export function TodayPage({
               <PrimaryIcon size={16} strokeWidth={2.4} aria-hidden="true" />
               {primaryLabel}
             </button>
-            <button
-              type="button"
-              className="wb-btn wb-btn-lg"
-              onClick={onEnd}
-              disabled={data.timer.status === 'idle'}
-            >
-              <Square size={14} aria-hidden="true" />
-              结束并保存
-            </button>
+            {data.timer.status !== 'idle' ? (
+              <button
+                type="button"
+                className="wb-btn wb-btn-lg"
+                onClick={onEnd}
+              >
+                <Square size={14} aria-hidden="true" />
+                结束并保存
+              </button>
+            ) : null}
             <button
               type="button"
               className="wb-btn wb-btn-ghost wb-btn-lg"
               onClick={() => onNavigate('focus')}
             >
-              进入沉浸模式
+              沉浸模式
             </button>
           </div>
         </div>
 
         <div className="today-hero-side">
-          <div className="today-ring-wrap" data-achieved={weekProgress >= 1}>
+          <div className="today-ring-wrap" data-achieved={goalProgress >= 1}>
             <svg width="126" height="126" viewBox="0 0 126 126" aria-hidden="true">
               <circle
                 cx="63"
@@ -331,23 +327,23 @@ export function TodayPage({
                 cy="63"
                 r={ringRadius}
                 fill="none"
-                stroke={weekProgress >= 1 ? 'var(--success-solid)' : 'var(--accent)'}
+                stroke={goalProgress >= 1 ? 'var(--success-solid)' : 'var(--accent)'}
                 strokeWidth="7"
                 strokeLinecap="round"
                 strokeDasharray={circumference}
-                strokeDashoffset={circumference * (1 - weekProgress)}
-                style={{ opacity: weekProgress > 0 ? 1 : 0 }}
+                strokeDashoffset={circumference * (1 - goalProgress)}
+                style={{ opacity: goalProgress > 0 ? 1 : 0 }}
               />
             </svg>
             <span className="today-ring-value">
-              {weekPercent}%
-              <small>本周</small>
+              {goalPercent}%
+              <small>{goalLabel}</small>
             </span>
           </div>
           <p className="today-ring-caption">
-            <strong>{formatMinutesCN(weekMin)}</strong> / {formatMinutesCN(weeklyTarget)}
+            <strong>{formatMinutesCN(goalCurrent)}</strong> / {formatMinutesCN(goalTarget)}
             <br />
-            连续 {streak} 天
+            {goalProgress >= 1 ? `已达标 · 连续 ${streak} 天` : `连续 ${streak} 天`}
           </p>
         </div>
       </section>
@@ -363,7 +359,6 @@ export function TodayPage({
             <h2 className="wb-panel-title" id="week-title">
               本周节奏
             </h2>
-            <span className="wb-text-btn">{formatMinutesCN(weekMin)}</span>
           </div>
           {weekTotal > 0 ? (
             <div className="week-bars">

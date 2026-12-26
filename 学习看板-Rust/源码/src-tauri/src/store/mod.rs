@@ -198,6 +198,7 @@ impl AppStore {
                 task_id: data.timer.task_id.clone(),
                 accumulated_ms: data.timer.accumulated_ms,
                 started_at: data.timer.started_at,
+                active_spans: data.timer.active_spans.clone(),
             },
             elapsed_ms: elapsed,
             auto_timer: data.meta.auto_timer,

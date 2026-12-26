@@ -143,12 +143,21 @@ export default function App() {
   );
 
   useEffect(() => {
-    const interval = window.setInterval(() => {
+    const refreshNow = () => {
       statsNowRef.current = Date.now();
       setStatsNow(statsNowRef.current);
-    }, 60_000);
+    };
+    refreshNow();
+    const stepMs = data.timer.status === 'running' ? 15_000 : 60_000;
+    const interval = window.setInterval(refreshNow, stepMs);
     return () => window.clearInterval(interval);
-  }, []);
+  }, [
+    data.sessions.length,
+    data.timer.accumulatedMs,
+    data.timer.startedAt,
+    data.timer.status,
+    data.timer.subjectId,
+  ]);
 
   useEffect(() => {
     try {
@@ -432,11 +441,16 @@ export default function App() {
   }, []);
 
   const pageMeta = settingsOpen ? { title: '设置' } : PAGE_META[view];
+  const hasPageHeading =
+    settingsOpen || view === 'today' || view === 'notes' || view === 'review';
+  const topbarTitle = collapsed
+    ? `个人工作台 · ${pageMeta.title}`
+    : hasPageHeading
+      ? ''
+      : pageMeta.title;
   const launcherCount = launcher.data?.items.length ?? 0;
   const showTopbarTimer =
-    data.timer.status !== 'idle' ||
-    settingsOpen ||
-    (view !== 'today' && view !== 'focus');
+    settingsOpen || (view !== 'today' && view !== 'focus');
 
   const settingsPanel = (
     <SettingsDrawer
@@ -497,7 +511,7 @@ export default function App() {
 
       <div className="wb-main">
         <WorkbenchTitleBar
-          title={collapsed ? `个人工作台 · ${pageMeta.title}` : pageMeta.title}
+          title={topbarTitle}
           dark={theme.preset.mode === 'dark'}
           timer={data.timer}
           autoTimer={data.autoTimer}
@@ -511,7 +525,6 @@ export default function App() {
           onToggle={() => void data.toggleTimer()}
           onEnd={timerFlow.requestEnd}
           onOpenPalette={() => setPaletteOpen(true)}
-          onOpenSettings={() => setSettingsView('overview')}
           onWindowError={(message) => showToast(message, 'error')}
         />
 

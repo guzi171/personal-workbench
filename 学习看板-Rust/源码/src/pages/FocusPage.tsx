@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { Pause, Play, Square } from 'lucide-react';
 import type { StudyDataApi } from '../data/store';
 import type { TimerState } from '../types';
-import { getWeekMinutes } from '../lib/aggregate';
+import { getWeekMinutes, withLiveTimerSession } from '../lib/aggregate';
 import { formatMinutesCN } from '../lib/format';
 import { LiveTime } from '../components/LiveTime';
 import { TopicPicker } from '../components/TopicPicker';
@@ -11,7 +11,7 @@ import {
   countdownTargetMs,
   formatCountdownLabel,
 } from '../lib/countdown';
-import { autoTimerHint, autoTimerStatusLabel } from '../lib/autoTimer';
+import { autoTimerStatusLabel } from '../lib/autoTimer';
 
 interface FocusPageProps {
   data: StudyDataApi;
@@ -44,9 +44,13 @@ export function FocusPage({
   onManageSubjects,
   onSwitchSubject,
 }: FocusPageProps) {
+  const liveSessions = useMemo(
+    () => withLiveTimerSession(data.sessions, data.timer, now),
+    [data.sessions, data.timer, now],
+  );
   const weekMin = useMemo(
-    () => getWeekMinutes(data.sessions, now),
-    [data.sessions, now],
+    () => getWeekMinutes(liveSessions, now),
+    [liveSessions, now],
   );
 
   const weeklyTarget =
@@ -65,9 +69,22 @@ export function FocusPage({
         : '开始专注';
   const PrimaryIcon = data.timer.status === 'running' ? Pause : Play;
   const statusLabel = data.autoTimer
-    ? autoTimerStatusLabel(data.autoTimerState)
+    ? data.autoTimerState === 'tracking'
+      ? '计时中'
+      : autoTimerStatusLabel(data.autoTimerState)
     : STATUS_COPY[data.timer.status];
-  const autoHint = autoTimerHint(data.autoTimerState, data.subjects.length > 0);
+  const inlineNotice =
+    data.subjects.length === 0
+      ? '请先添加学习内容'
+      : data.autoTimer
+        ? data.autoTimerState === 'idle_paused'
+          ? '5 分钟无操作已暂停，操作电脑即继续'
+          : data.autoTimerState === 'manual_paused'
+            ? '已手动暂停，点击继续恢复'
+            : data.autoTimerState === 'waiting'
+              ? '操作电脑即可自动开始'
+              : null
+        : null;
 
   return (
     <div className="wb-page focus-page">
@@ -96,21 +113,14 @@ export function FocusPage({
               : null
           }
         />
-        {data.autoTimer ? (
+        {inlineNotice ? (
           <p className="focus-mode-caption is-auto" data-auto-state={data.autoTimerState}>
-            {autoHint}
+            {inlineNotice}
           </p>
-        ) : countdownMinutes > 0 ? (
+        ) : !data.autoTimer && countdownMinutes > 0 && data.timer.status !== 'idle' ? (
           <p className="focus-mode-caption">
-            倒计时 {formatCountdownLabel(countdownMinutes)}
-            {data.timer.status !== 'idle' ? (
-              <>
-                {' · 已专注 '}
-                <LiveTime timer={data.timer} className="inline-elapsed" />
-              </>
-            ) : (
-              ' · 结束自动暂停并保存'
-            )}
+            倒计时 {formatCountdownLabel(countdownMinutes)} · 已专注{' '}
+            <LiveTime timer={data.timer} className="inline-elapsed" />
           </p>
         ) : null}
         <div className="focus-topic">
@@ -155,15 +165,16 @@ export function FocusPage({
           <PrimaryIcon size={16} strokeWidth={2.4} aria-hidden="true" />
           {primaryLabel}
         </button>
-        <button
-          type="button"
-          className="wb-btn wb-btn-lg"
-          onClick={onEnd}
-          disabled={data.timer.status === 'idle'}
-        >
-          <Square size={14} aria-hidden="true" />
-          结束并保存
-        </button>
+        {data.timer.status !== 'idle' ? (
+          <button
+            type="button"
+            className="wb-btn wb-btn-lg"
+            onClick={onEnd}
+          >
+            <Square size={14} aria-hidden="true" />
+            结束并保存
+          </button>
+        ) : null}
       </div>
 
       <div className="focus-hints">

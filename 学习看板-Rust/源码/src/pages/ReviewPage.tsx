@@ -10,6 +10,7 @@ import {
   getStreak,
   sessionsInBounds,
   sumOverlapMinutes,
+  withLiveTimerSession,
 } from '../lib/aggregate';
 import {
   addDays,
@@ -53,21 +54,30 @@ export function ReviewPage({
   );
   const [customEnd, setCustomEnd] = useState(() => dateKey(now));
 
+  const liveSessions = useMemo(
+    () => withLiveTimerSession(data.sessions, data.timer, now),
+    [data.sessions, data.timer, now],
+  );
+
   const bounds = useMemo(
-    () => getRangeBounds(range, customStart, customEnd, data.sessions, now),
-    [customEnd, customStart, data.sessions, now, range],
+    () => getRangeBounds(range, customStart, customEnd, liveSessions, now),
+    [customEnd, customStart, liveSessions, now, range],
   );
   const rangeSessions = useMemo(
     () => sessionsInBounds(data.sessions, bounds),
     [bounds, data.sessions],
   );
+  const rangeLiveSessions = useMemo(
+    () => sessionsInBounds(liveSessions, bounds),
+    [bounds, liveSessions],
+  );
   const totalMinutes = useMemo(
-    () => sumOverlapMinutes(rangeSessions, bounds.startTs, bounds.endTs),
-    [bounds.endTs, bounds.startTs, rangeSessions],
+    () => sumOverlapMinutes(rangeLiveSessions, bounds.startTs, bounds.endTs),
+    [bounds.endTs, bounds.startTs, rangeLiveSessions],
   );
   const days = useMemo(
-    () => buildDailyAggregates(data.sessions, bounds, data.subjects),
-    [bounds, data.sessions, data.subjects],
+    () => buildDailyAggregates(liveSessions, bounds, data.subjects),
+    [bounds, liveSessions, data.subjects],
   );
   const subjectBreakdown = useMemo(() => {
     const totals = new Map<string, number>();
@@ -95,21 +105,21 @@ export function ReviewPage({
       .sort((a, b) => b.minutes - a.minutes);
   }, [days, data.subjects]);
   const stats = useMemo(
-    () => getRangeStats(data.sessions, bounds),
-    [bounds, data.sessions],
+    () => getRangeStats(liveSessions, bounds),
+    [bounds, liveSessions],
   );
   const heatCells = useMemo(
-    () => buildHeatmap(data.sessions, now),
-    [data.sessions, now],
+    () => buildHeatmap(liveSessions, now),
+    [liveSessions, now],
   );
   const streak = useMemo(
     () =>
       getStreak(
-        data.sessions,
+        liveSessions,
         now,
         data.settings.goalMode === 'daily' ? data.settings.restWeekdays : [],
       ),
-    [data.sessions, data.settings, now],
+    [liveSessions, data.settings, now],
   );
 
   const rangeLabel =

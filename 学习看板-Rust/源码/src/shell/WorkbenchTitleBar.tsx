@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Pause, Play, Search, Settings2, Square } from 'lucide-react';
+import { Pause, Play, Search, Square } from 'lucide-react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { LiveTime } from '../components/LiveTime';
 import { setWindowTheme, windowAction } from '../lib/commands';
@@ -40,13 +40,12 @@ interface WorkbenchTitleBarProps {
   onToggle: () => void;
   onEnd: () => void;
   onOpenPalette: () => void;
-  onOpenSettings: () => void;
   onWindowError: (message: string) => void;
 }
 
 export function WorkbenchTitleBar({
   title, dark, timer, autoTimer, autoTimerState, showTimer = true, subjectName, subjectColor, countdownMs, canStart, onFocus, onToggle, onEnd,
-  onOpenPalette, onOpenSettings, onWindowError,
+  onOpenPalette, onWindowError,
 }: WorkbenchTitleBarProps) {
   const [maximized, setMaximized] = useState(false);
   const topbarRef = useRef<HTMLElement>(null);
@@ -90,7 +89,9 @@ export function WorkbenchTitleBar({
 
   return (
     <header ref={topbarRef} className="wb-topbar" data-window-drag="deep">
-      <div className="wb-topbar-copy"><span className="wb-topbar-title">{title}</span></div>
+      {title ? (
+        <div className="wb-topbar-copy"><span className="wb-topbar-title">{title}</span></div>
+      ) : null}
       <span className="wb-topbar-spacer" />
       {showTimer ? (
         <div className="wb-timer-cluster" data-window-drag="false">
@@ -148,9 +149,6 @@ export function WorkbenchTitleBar({
       ) : null}
       <button type="button" className="wb-btn wb-btn-ghost wb-btn-icon" onClick={onOpenPalette} aria-label="打开命令面板" title="命令面板 Ctrl K">
         <Search size={16} aria-hidden="true" />
-      </button>
-      <button type="button" className="wb-btn wb-btn-ghost wb-btn-icon" onClick={onOpenSettings} aria-label="打开设置" title="设置">
-        <Settings2 size={17} aria-hidden="true" />
       </button>
       {isTauri() ? (
         <div className="wb-window-controls" aria-label="窗口控制" data-window-drag="false">

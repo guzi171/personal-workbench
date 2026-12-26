@@ -1,10 +1,12 @@
 import type {
+  ActiveSpan,
   DateBounds,
   DayAggregate,
   HeatCell,
   RangePreset,
   StudySession,
   Subject,
+  TimerState,
 } from '../types';
 import {
   addDays,
@@ -33,6 +35,61 @@ export function overlapMs(
   return Math.round(
     (session.ms * (to - from)) / (session.endTs - session.startTs),
   );
+}
+
+export function withLiveTimerSession(
+  sessions: StudySession[],
+  timer: TimerState,
+  now = Date.now(),
+): StudySession[] {
+  if (timer.status === 'idle' || !timer.subjectId) {
+    return sessions;
+  }
+
+  const storedSpans: ActiveSpan[] = (timer.activeSpans ?? [])
+    .filter((span) => span.startTs > 0 && span.endTs > span.startTs)
+    .map((span) => ({ startTs: span.startTs, endTs: span.endTs }));
+  const runningDeltaMs =
+    timer.status === 'running' && timer.startedAt !== null && timer.startedAt > 0
+      ? Math.max(0, now - timer.startedAt)
+      : 0;
+
+  let spans: ActiveSpan[] = [];
+  if (storedSpans.length > 0 || timer.accumulatedMs <= 0) {
+    spans = [...storedSpans];
+    if (timer.status === 'running' && timer.startedAt !== null && timer.startedAt > 0) {
+      const lastEnd = spans.length > 0 ? spans[spans.length - 1].endTs : 0;
+      const startTs = Math.max(timer.startedAt, lastEnd);
+      if (now > startTs) {
+        spans.push({ startTs, endTs: now });
+      }
+    }
+  }
+
+  const liveMs =
+    spans.length > 0
+      ? spans.reduce((total, span) => total + (span.endTs - span.startTs), 0)
+      : Math.max(0, timer.accumulatedMs) + runningDeltaMs;
+
+  if (liveMs <= 0) {
+    return sessions;
+  }
+
+  const startTs = spans.length > 0 ? spans[0].startTs : Math.max(0, now - liveMs);
+  const endTs = spans.length > 0 ? spans[spans.length - 1].endTs : now;
+
+  return [
+    ...sessions,
+    {
+      id: '__live_timer__',
+      subjectId: timer.subjectId,
+      startTs,
+      endTs,
+      ms: liveMs,
+      activeSpans: spans.length > 0 ? spans : undefined,
+      source: 'timer',
+    },
+  ];
 }
 
 export function getRangeBounds(

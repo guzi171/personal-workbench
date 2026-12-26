@@ -1,6 +1,6 @@
 [package]
 name = "study-board"
-version = "1.20.0"
+version = "1.21.0"
 description = "个人工作台 Windows 桌面端"
 authors = ["StudyBoard"]
 edition = "2021"

@@ -783,17 +783,6 @@
 
 /* Hero & focus auto-timer hierarchy */
 
-.today-caption-group {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  margin-top: -12px;
-}
-
-.today-caption-group .today-caption-mode {
-  margin-top: 0;
-}
-
 .today-hero[data-auto="true"] {
   transition:
     border-color 0.25s ease,
