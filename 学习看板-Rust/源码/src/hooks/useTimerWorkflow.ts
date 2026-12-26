@@ -7,6 +7,7 @@ import type { ToastTone } from '../types';
 export interface EndDialogState {
   open: boolean;
   wasRunning: boolean;
+  autoStandbyPausedBefore?: boolean;
   durationMs: number;
   reason: 'manual' | 'countdown';
 }
@@ -52,25 +53,36 @@ export function useTimerWorkflow({
 
   useEffect(() => {
     if (!data.idleNotice) return;
+    if (data.autoTimer) {
+      data.clearIdleNotice();
+      setIdleDialog(null);
+      return;
+    }
     setIdleDialog({
       open: true,
       minutes: data.idleNotice.minutes,
       awayMs: data.idleNotice.awayMs,
     });
     data.clearIdleNotice();
-  }, [data.idleNotice, data.clearIdleNotice]);
+  }, [data.autoTimer, data.idleNotice, data.clearIdleNotice]);
 
   useEffect(() => {
     if (!idleDialog?.open) return;
-    if (data.timer.status === 'paused') return;
+    if (data.timer.status === 'paused' && !data.autoTimer) return;
     setIdleDialog(null);
-  }, [data.timer.status, idleDialog?.open]);
+  }, [data.autoTimer, data.timer.status, idleDialog?.open]);
 
   useEffect(() => {
     if (!endDialog?.open) return;
     if (data.timer.subjectId) return;
     setEndDialog(null);
   }, [data.timer.subjectId, endDialog?.open]);
+
+  useEffect(() => {
+    if (data.timer.status !== 'idle') return;
+    if (endDialog?.open) setEndDialog(null);
+    if (switchRequest) setSwitchRequest(null);
+  }, [data.timer.status, endDialog?.open, switchRequest]);
 
   const subjectNameOf = useCallback(
     (subjectId: string) =>
@@ -91,14 +103,26 @@ export function useTimerWorkflow({
       }
       timerDialogBusy.current = true;
       const wasRunning = data.timer.status === 'running';
+      const wasAutoStandbyPaused =
+        data.autoTimer &&
+        !wasRunning &&
+        data.timer.status === 'paused' &&
+        !data.meta.autoTimerManualPaused;
+      const resumeOnCancel = wasRunning || wasAutoStandbyPaused;
       try {
-        const paused = wasRunning ? await data.pauseTimer() : data.timer;
+        const paused = resumeOnCancel ? await data.pauseTimer() : data.timer;
         if (paused?.status !== 'paused') return 'failed';
         const durationMs =
           reason === 'countdown'
             ? Math.min(paused.accumulatedMs, countdownTarget)
             : paused.accumulatedMs;
-        setEndDialog({ open: true, wasRunning, durationMs, reason });
+        setEndDialog({
+          open: true,
+          wasRunning,
+          autoStandbyPausedBefore: wasAutoStandbyPaused,
+          durationMs,
+          reason,
+        });
         if (reason === 'countdown') {
           showToast('倒计时结束，已暂停并准备保存', 'info');
         }
@@ -109,6 +133,8 @@ export function useTimerWorkflow({
     },
     [
       countdownTarget,
+      data.autoTimer,
+      data.meta.autoTimerManualPaused,
       data.pauseTimer,
       data.timer,
       endDialog?.open,
@@ -264,6 +290,28 @@ export function useTimerWorkflow({
       if (disposed) unlisten();
       else unlisteners.push(unlisten);
     });
+    void listenDesktopPayload<{
+      durationMs: number;
+      subjectId: string;
+      subjectName: string;
+      saved: boolean;
+    }>('study://midnight-ended', (notice) => {
+      setEndDialog(null);
+      setIdleDialog(null);
+      setSwitchRequest(null);
+      if (notice?.saved) {
+        showToast(
+          `已过 24:00，自动结束并保存昨日专注 ${formatMsCN(notice.durationMs)}`,
+          'info',
+        );
+      } else {
+        showToast('已过 24:00，计时已自动重置', 'info');
+      }
+    }).then((unlisten) => {
+      if (!unlisten) return;
+      if (disposed) unlisten();
+      else unlisteners.push(unlisten);
+    });
     return () => {
       disposed = true;
       for (const unlisten of unlisteners) unlisten();
@@ -271,7 +319,7 @@ export function useTimerWorkflow({
   }, [endFromShortcut, showToast, toggleFromShortcut]);
 
   useEffect(() => {
-    if (isTauri()) return;
+    if (isTauri() || data.autoTimer) return;
     const handleVisibility = async () => {
       if (document.hidden) {
         if (data.timer.status === 'running') {
@@ -308,7 +356,7 @@ export function useTimerWorkflow({
 
     document.addEventListener('visibilitychange', handleVisibility);
     return () => document.removeEventListener('visibilitychange', handleVisibility);
-  }, [data.pauseTimer, data.timer.status, endDialog?.open, idleDialog?.open]);
+  }, [data.autoTimer, data.pauseTimer, data.timer.status, endDialog?.open, idleDialog?.open]);
 
   const handleEndSave = async (note: string, durationMs: number) => {
     if (!endDialog || timerDialogBusy.current) return;
@@ -344,7 +392,11 @@ export function useTimerWorkflow({
     if (!endDialog || timerDialogBusy.current) return;
     timerDialogBusy.current = true;
     try {
-      if (endDialog.wasRunning && !(await data.resumeTimer())) return;
+      if (endDialog.wasRunning) {
+        if (!(await data.resumeTimer())) return;
+      } else if (endDialog.autoStandbyPausedBefore) {
+        if (!(await data.setAutoTimer(true))) return;
+      }
       setEndDialog(null);
       if (endDialog.reason === 'countdown') {
         setCountdownMinutes(0);

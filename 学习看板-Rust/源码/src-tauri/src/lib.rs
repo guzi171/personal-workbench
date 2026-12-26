@@ -76,6 +76,8 @@ pub fn run() {
             commands::toggle_timer,
             commands::resume_timer,
             commands::reset_timer,
+            commands::set_auto_timer,
+            commands::set_countdown_preference,
             commands::set_active_subject,
             commands::switch_timer_subject,
             commands::end_timer,

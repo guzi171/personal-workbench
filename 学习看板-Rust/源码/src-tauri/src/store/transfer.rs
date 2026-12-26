@@ -168,6 +168,8 @@ impl AppStore {
                     onboarding_done: true,
                     tray_hint_shown: data.meta.tray_hint_shown,
                     last_goal_notified_day: None,
+                    auto_timer: data.meta.auto_timer,
+                    auto_timer_manual_paused: false,
                 };
             }
             Ok(())

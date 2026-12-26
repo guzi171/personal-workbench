@@ -82,10 +82,10 @@ use super::data::*;
     }
 
     #[test]
-    fn resumed_timer_excludes_overnight_pause_after_reloading() {
+    fn resumed_timer_excludes_pause_gap_after_reloading() {
         let dir = tempfile::tempdir().unwrap();
         let store = AppStore::load(dir.path().to_path_buf());
-        let boundary = stats::day_start_ms(now_ms() - 86_400_000);
+        let boundary = stats::day_start_ms(now_ms()) + 60_000;
         store.mutate(|data| {
             let timer = &mut data.timer;
             timer.status = TimerStatus::Running;
@@ -238,4 +238,231 @@ use super::data::*;
         assert!(store.view().save_error.unwrap().contains("高于当前程序"));
         assert_eq!(fs::read_to_string(primary).unwrap(), higher);
         assert_eq!(fs::read(backup).unwrap(), valid);
+    }
+
+    #[test]
+    fn legacy_study_data_and_snapshots_default_auto_timer_fields() {
+        let mut value = serde_json::to_value(AppData::default()).unwrap();
+        value.get_mut("meta").unwrap().as_object_mut().unwrap().remove("autoTimer");
+        let data: AppData = serde_json::from_value(value).unwrap();
+        assert!(!data.meta.auto_timer);
+        assert!(!data.meta.auto_timer_manual_paused);
+
+        let snapshot: TimerSnapshot = serde_json::from_value(serde_json::json!({
+            "status": "paused", "subjectId": "stm32", "taskId": null,
+            "accumulatedMs": 60000, "startedAt": null, "savedAt": 100_000,
+            "activeSpans": [{ "startTs": 40000, "endTs": 100000 }]
+        })).unwrap();
+        assert_eq!(snapshot.status, TimerStatus::Paused);
+        assert_eq!(snapshot.accumulated_ms, 60_000);
+    }
+
+    #[test]
+    fn auto_timer_idle_pause_deducts_idle_and_resumes_on_new_input() {
+        use crate::model::AutoTimerState;
+        let dir = tempfile::tempdir().unwrap();
+        let store = AppStore::load(dir.path().to_path_buf());
+        let t0 = crate::idle::current_input_tick();
+        let tick1 = t0.map(|value| value.wrapping_add(1)).unwrap_or(11);
+        let tick2 = tick1.wrapping_add(1);
+        let base = now_ms() + 10_000;
+
+        let view = store.set_auto_timer(true).unwrap();
+        assert!(view.auto_timer);
+        assert_eq!(view.timer.status, TimerStatus::Idle);
+        assert_eq!(view.auto_timer_state, AutoTimerState::Waiting);
+
+        // Cooldown right after enabling prevents instant self-triggering.
+        assert!(!store.tick_auto_timer(now_ms(), 0, 0, Some(tick1), 300_000, 10_000).unwrap());
+
+        // First input after cooldown starts tracking.
+        let started_tick = base + 10_000;
+        assert!(store.tick_auto_timer(started_tick + 2_000, 2_000, 0, Some(tick1), 300_000, 10_000).unwrap());
+        assert_eq!(store.view().auto_timer_state, AutoTimerState::Tracking);
+
+        // 5 minutes later with no input, auto-pause cuts at last active moment.
+        let idle_check_now = started_tick + 2_000 + 300_000;
+        assert!(store.tick_auto_timer(idle_check_now, 300_000, 0, Some(tick1), 300_000, 10_000).unwrap());
+        let paused = store.view();
+        assert_eq!(paused.timer.status, TimerStatus::Paused);
+        assert_eq!(paused.auto_timer_state, AutoTimerState::IdlePaused);
+        assert_eq!(paused.timer.accumulated_ms, 2_000);
+
+        // Same input tick does not immediately resume after cooldown; new input resumes from last input time.
+        let resume_now = idle_check_now + 10_000;
+        assert!(!store.tick_auto_timer(resume_now, 10_000, 0, Some(tick1), 300_000, 10_000).unwrap());
+        assert!(store.tick_auto_timer(resume_now, 2_000, 0, Some(tick2), 300_000, 10_000).unwrap());
+        let resumed = store.view();
+        assert_eq!(resumed.timer.status, TimerStatus::Running);
+        assert_eq!(resumed.auto_timer_state, AutoTimerState::Tracking);
+        assert_eq!(resumed.timer.started_at, Some(resume_now - 2_000));
+    }
+
+    #[test]
+    fn auto_timer_manual_pause_save_and_restart_survive_without_auto_overwrite() {
+        use crate::model::AutoTimerState;
+        let dir = tempfile::tempdir().unwrap();
+        let store = AppStore::load(dir.path().to_path_buf());
+        let t0 = crate::idle::current_input_tick().unwrap_or(50);
+        let next_tick = t0.wrapping_add(1);
+        let base = now_ms() + 20_000;
+
+        store.set_auto_timer(true).unwrap();
+        assert!(store.tick_auto_timer(base + 10_000, 500, 0, Some(next_tick), 300_000, 10_000).unwrap());
+
+        let manual = store.pause_timer().unwrap();
+        assert_eq!(manual.auto_timer_state, AutoTimerState::ManualPaused);
+        assert!(!store.tick_auto_timer(base + 400_000, 350_000, 0, Some(next_tick.wrapping_add(1)), 300_000, 10_000).unwrap());
+
+        let resumed = store.resume_timer(0).unwrap();
+        assert_eq!(resumed.auto_timer_state, AutoTimerState::Tracking);
+
+        store.mutate(|data| {
+            let started = now_ms() - 120_000;
+            data.timer.started_at = Some(started);
+            Ok(())
+        }).unwrap();
+        store.save_timer_snapshot();
+        let reloaded = AppStore::load(dir.path().to_path_buf());
+        let view = reloaded.view();
+        assert!(view.auto_timer);
+        assert_eq!(view.timer.status, TimerStatus::Paused);
+        assert_ne!(view.auto_timer_state, AutoTimerState::ManualPaused);
+
+        // Saving clears active timer and puts auto mode back into standby after cooldown.
+        reloaded.resume_timer(0).unwrap();
+        let (_, record) = reloaded.end_timer(86_400_000, None).unwrap();
+        assert!(record.is_some());
+        assert_eq!(reloaded.view().timer.status, TimerStatus::Idle);
+        assert_eq!(reloaded.view().auto_timer_state, AutoTimerState::Waiting);
+
+        let off = store.set_auto_timer(false).unwrap();
+        assert!(!off.auto_timer);
+        assert_eq!(off.auto_timer_state, AutoTimerState::Off);
+    }
+
+    #[test]
+    fn midnight_auto_end_saves_running_timer_before_local_day_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AppStore::load(dir.path().to_path_buf());
+        let today_start = stats::day_start_ms(now_ms());
+        let now = today_start + 60_000;
+        store.mutate(|data| {
+            data.timer.status = TimerStatus::Running;
+            data.timer.subject_id = "stm32".into();
+            data.timer.started_at = Some(today_start - 5 * 60_000);
+            data.timer.active_spans.clear();
+            Ok(())
+        }).unwrap();
+
+        let notice = store.auto_end_at_midnight(now, 0, None).expect("crossed midnight");
+        assert!(notice.saved);
+        assert_eq!(notice.duration_ms, 5 * 60_000);
+        assert_eq!(notice.subject_name, "STM32");
+
+        let view = store.view();
+        assert_eq!(view.timer.status, TimerStatus::Idle);
+        assert_eq!(view.timer.subject_id, "stm32");
+        assert_eq!(view.sessions.len(), 1);
+        let record = &view.sessions[0];
+        assert_eq!(record.ms, 5 * 60_000);
+        assert_eq!(record.end_ts, today_start);
+        assert!(record.end_ts <= today_start);
+        assert_eq!(record.start_ts, today_start - 5 * 60_000);
+        assert_eq!(record.source, crate::model::SessionSource::Timer);
+        assert!(valid_session_spans(record));
+        assert!(store.auto_end_at_midnight(now + 2_000, 0, None).is_none());
+    }
+
+    #[test]
+    fn midnight_auto_end_saves_yesterday_paused_timer() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AppStore::load(dir.path().to_path_buf());
+        let today_start = stats::day_start_ms(now_ms());
+        store.mutate(|data| {
+            data.timer.status = TimerStatus::Paused;
+            data.timer.subject_id = "lvgl".into();
+            data.timer.accumulated_ms = 120_000;
+            data.timer.started_at = None;
+            data.timer.active_spans = vec![ActiveSpan {
+                start_ts: today_start - 180_000,
+                end_ts: today_start - 60_000,
+            }];
+            data.meta.auto_timer_manual_paused = true;
+            Ok(())
+        }).unwrap();
+
+        let notice = store
+            .auto_end_at_midnight(today_start + 30_000, 0, None)
+            .expect("crossed midnight while paused");
+        assert!(notice.saved);
+        assert_eq!(notice.duration_ms, 120_000);
+
+        let view = store.view();
+        assert_eq!(view.timer.status, TimerStatus::Idle);
+        assert_eq!(view.timer.subject_id, "lvgl");
+        assert!(!view.meta.auto_timer_manual_paused);
+        assert_eq!(view.sessions.len(), 1);
+        assert_eq!(view.sessions[0].ms, 120_000);
+        assert_eq!(view.sessions[0].end_ts, today_start - 60_000);
+        assert!(view.sessions[0].end_ts <= today_start);
+    }
+
+    #[test]
+    fn midnight_auto_end_deducts_overnight_idle_and_sleep() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AppStore::load(dir.path().to_path_buf());
+        let today_start = stats::day_start_ms(now_ms());
+        let now = today_start + 7 * 3_600_000;
+        store.mutate(|data| {
+            data.timer.status = TimerStatus::Running;
+            data.timer.subject_id = "stm32".into();
+            data.timer.started_at = Some(today_start - 60 * 60_000);
+            data.timer.active_spans.clear();
+            Ok(())
+        }).unwrap();
+
+        // Last input was at 23:50 yesterday; the rest of the night was idle/sleep.
+        let away_ms = now - (today_start - 10 * 60_000);
+        let notice = store
+            .auto_end_at_midnight(now, away_ms, None)
+            .expect("crossed midnight");
+        assert!(notice.saved);
+        assert_eq!(notice.duration_ms, 50 * 60_000);
+        let view = store.view();
+        assert_eq!(view.timer.status, TimerStatus::Idle);
+        assert_eq!(view.sessions[0].ms, 50 * 60_000);
+        assert_eq!(view.sessions[0].end_ts, today_start - 10 * 60_000);
+        assert_eq!(stats::overlap_ms(&view.sessions[0], today_start, now), 0);
+    }
+
+    #[test]
+    fn load_settles_stale_timer_snapshot_across_midnight() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AppStore::load(dir.path().to_path_buf());
+        store.save_now();
+        let today_start = stats::day_start_ms(now_ms());
+        let snapshot = TimerSnapshot {
+            status: TimerStatus::Paused,
+            subject_id: "stm32".into(),
+            task_id: None,
+            accumulated_ms: 600_000,
+            started_at: None,
+            saved_at: now_ms() + 10_000,
+            active_spans: vec![ActiveSpan {
+                start_ts: today_start - 660_000,
+                end_ts: today_start - 60_000,
+            }],
+        };
+        let timer_path = dir.path().join("timer-state.json");
+        fs::write(&timer_path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
+
+        let reloaded = AppStore::load(dir.path().to_path_buf());
+        let view = reloaded.view();
+        assert_eq!(view.timer.status, TimerStatus::Idle);
+        assert!(!view.restored_timer);
+        assert_eq!(view.sessions.len(), 1);
+        assert_eq!(view.sessions[0].ms, 600_000);
+        assert!(view.sessions[0].end_ts <= today_start);
+        assert!(!timer_path.exists());
     }

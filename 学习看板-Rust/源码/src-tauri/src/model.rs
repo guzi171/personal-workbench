@@ -124,6 +124,17 @@ pub enum TimerStatus {
     Paused,
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoTimerState {
+    #[default]
+    Off,
+    Waiting,
+    Tracking,
+    IdlePaused,
+    ManualPaused,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TimerState {
@@ -180,6 +191,10 @@ pub struct AppMeta {
     pub onboarding_done: bool,
     pub tray_hint_shown: bool,
     pub last_goal_notified_day: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_timer: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_timer_manual_paused: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -281,6 +296,8 @@ pub struct AppView {
     pub settings: StudySettings,
     pub timer: TimerState,
     pub elapsed_ms: i64,
+    pub auto_timer: bool,
+    pub auto_timer_state: AutoTimerState,
     pub restored_timer: bool,
     pub data_dir: String,
     pub meta: AppMeta,
@@ -335,6 +352,15 @@ pub struct IdleNotice {
     pub minutes: i64,
     pub subject_id: String,
     pub subject_name: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MidnightEndedNotice {
+    pub duration_ms: i64,
+    pub subject_id: String,
+    pub subject_name: String,
+    pub saved: bool,
 }
 
 pub fn clamp_settings(settings: &mut StudySettings) {

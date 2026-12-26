@@ -117,6 +117,43 @@ export function ReviewPage({
       ? formatRangeCaption(bounds.startTs, bounds.endTs - 1)
       : RANGES.find((item) => item.id === range)?.label ?? '7 天';
 
+  const renderDurationStat = (minutes: number) => {
+    if (minutes > 0 && minutes < 0.5) {
+      return (
+        <>
+          &lt;1<small>分钟</small>
+        </>
+      );
+    }
+    const rounded = Math.round(minutes);
+    if (rounded < 60) {
+      return (
+        <>
+          {rounded}
+          <small>分钟</small>
+        </>
+      );
+    }
+    const hours = Math.floor(rounded / 60);
+    const rest = rounded % 60;
+    if (rest === 0) {
+      return (
+        <>
+          {hours}
+          <small>小时</small>
+        </>
+      );
+    }
+    return (
+      <>
+        {hours}
+        <small>时</small>
+        <span className="review-stat-gap">{rest}</span>
+        <small>分</small>
+      </>
+    );
+  };
+
   return (
     <div className="wb-page">
       <header className="wb-page-head">
@@ -183,15 +220,13 @@ export function ReviewPage({
         <div className="review-stat">
           <span className="review-stat-label">合计</span>
           <span className="review-stat-value">
-            {totalMinutes > 0 && totalMinutes < 0.5 ? '<1' : Math.round(totalMinutes)}
-            <small>分钟</small>
+            {renderDurationStat(totalMinutes)}
           </span>
         </div>
         <div className="review-stat">
           <span className="review-stat-label">日均</span>
           <span className="review-stat-value">
-            {stats.averageMin > 0 && stats.averageMin < 0.5 ? '<1' : Math.round(stats.averageMin)}
-            <small>分钟</small>
+            {renderDurationStat(stats.averageMin)}
           </span>
         </div>
         <div className="review-stat">

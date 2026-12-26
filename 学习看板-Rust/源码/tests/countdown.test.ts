@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  COUNTDOWN_DURATION_PRESETS,
+  COUNTDOWN_PRESETS,
   countdownProgressRatio,
   countdownRemainingMs,
   countdownTargetMs,
@@ -59,6 +61,50 @@ test('计时模式标签便于用户辨认', () => {
   assert.equal(formatCountdownLabel(90), '1 小时 30 分');
   assert.equal(formatCountdownLabel(35), '35 分钟');
   assert.equal(formatCountdownLabel(75), '1 小时 15 分');
+});
+
+test('倒计时预设精简为常用四档，保留正计时与自定义输入', () => {
+  assert.deepEqual(
+    COUNTDOWN_DURATION_PRESETS.map((item) => item.minutes),
+    [15, 25, 45, 60],
+  );
+  assert.deepEqual(
+    COUNTDOWN_PRESETS.map((item) => item.minutes),
+    [0, 15, 25, 45, 60],
+  );
+  for (const minutes of [15, 25, 45, 60]) {
+    assert.equal(isPresetCountdown(minutes), true);
+  }
+  for (const minutes of [1, 5, 90]) {
+    assert.equal(isPresetCountdown(minutes), false);
+  }
+});
+
+test('自动计时模式下的迷你计时器标签与提示清晰区分状态', () => {
+  assert.equal(miniModeLabel(false, false, true), '自动计时');
+  assert.equal(miniModeLabel(true, true, true), '自动计时');
+  assert.match(
+    formatMiniTimerTooltip({
+      actionLabel: '暂停计时',
+      subjectName: 'STM32',
+      countdownMinutes: 0,
+      showElapsed: false,
+      autoTimer: true,
+      autoTimerState: 'tracking',
+    }),
+    /自动计时中，5 分钟无操作自动暂停/,
+  );
+  assert.match(
+    formatMiniTimerTooltip({
+      actionLabel: '继续计时',
+      subjectName: 'STM32',
+      countdownMinutes: 0,
+      showElapsed: false,
+      autoTimer: true,
+      autoTimerState: 'idle_paused',
+    }),
+    /已自动暂停，操作电脑自动继续/,
+  );
 });
 
 test('自定义倒计时输入仅接受 1-1440 的整数分钟并区分预设', () => {

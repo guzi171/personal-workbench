@@ -313,3 +313,21 @@
 .wb-panel .session-table tbody tr:hover {
   background: var(--surface-soft);
 }
+
+/* ---------- review micro-typography ---------- */
+
+.review-stat-value {
+  white-space: nowrap;
+}
+
+.review-stat-gap {
+  margin-left: 5px;
+}
+
+.review-stat-value small + .review-stat-gap {
+  margin-left: 4px;
+}
+
+.review-stat-value span + small {
+  margin-left: 2px;
+}

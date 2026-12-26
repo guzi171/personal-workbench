@@ -11,12 +11,14 @@ import {
   countdownTargetMs,
   formatCountdownLabel,
 } from '../lib/countdown';
+import { autoTimerHint, autoTimerStatusLabel } from '../lib/autoTimer';
 
 interface FocusPageProps {
   data: StudyDataApi;
   now: number;
   countdownMinutes: number;
   onCountdownChange: (minutes: number) => void;
+  onAutoTimerChange: (enabled: boolean) => void;
   onToggle: () => void;
   onEnd: () => void;
   onAddSubject: () => void;
@@ -35,6 +37,7 @@ export function FocusPage({
   now,
   countdownMinutes,
   onCountdownChange,
+  onAutoTimerChange,
   onToggle,
   onEnd,
   onAddSubject,
@@ -61,23 +64,43 @@ export function FocusPage({
         ? '继续'
         : '开始专注';
   const PrimaryIcon = data.timer.status === 'running' ? Pause : Play;
+  const statusLabel = data.autoTimer
+    ? autoTimerStatusLabel(data.autoTimerState)
+    : STATUS_COPY[data.timer.status];
+  const autoHint = autoTimerHint(data.autoTimerState, data.subjects.length > 0);
 
   return (
     <div className="wb-page focus-page">
-      <span className="focus-status" data-status={data.timer.status}>
+      <span
+        className="focus-status"
+        data-status={data.timer.status}
+        data-auto={data.autoTimer}
+        data-auto-state={data.autoTimerState}
+      >
         <span className="focus-status-dot" aria-hidden="true" />
-        {STATUS_COPY[data.timer.status]}
+        {statusLabel}
       </span>
 
-      <div className="focus-stage" data-status={data.timer.status}>
+      <div
+        className="focus-stage"
+        data-status={data.timer.status}
+        data-auto={data.autoTimer}
+        data-auto-state={data.autoTimerState}
+      >
         <LiveTime
           timer={data.timer}
           className="focus-time"
           countdownMs={
-            countdownMinutes > 0 ? countdownTargetMs(countdownMinutes) : null
+            !data.autoTimer && countdownMinutes > 0
+              ? countdownTargetMs(countdownMinutes)
+              : null
           }
         />
-        {countdownMinutes > 0 ? (
+        {data.autoTimer ? (
+          <p className="focus-mode-caption is-auto" data-auto-state={data.autoTimerState}>
+            {autoHint}
+          </p>
+        ) : countdownMinutes > 0 ? (
           <p className="focus-mode-caption">
             倒计时 {formatCountdownLabel(countdownMinutes)}
             {data.timer.status !== 'idle' ? (
@@ -101,8 +124,10 @@ export function FocusPage({
           />
           <CountdownPicker
             minutes={countdownMinutes}
+            autoTimer={data.autoTimer}
             status={data.timer.status}
             onChange={onCountdownChange}
+            onAutoTimerChange={onAutoTimerChange}
           />
         </div>
       </div>

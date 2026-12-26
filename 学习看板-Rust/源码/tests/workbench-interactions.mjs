@@ -57,7 +57,10 @@ export async function checkWorkbenchInteractions({ read, send, click, navigate, 
 
   await nav(1);
   await click('.countdown-trigger');
-  await click('.countdown-option:nth-child(2)');
+  await click('#countdown-custom-input');
+  await enterText('1');
+  await click('.countdown-custom-apply');
+  await waitFor('自定义 1 分钟倒计时未生效', `document.querySelector('.countdown-trigger').dataset.mode === 'countdown' && document.querySelector('.countdown-name').textContent.includes('1 分钟')`);
   await read(`(() => {
     const now = Date.now.bind(Date);
     window.timeShift = 0;

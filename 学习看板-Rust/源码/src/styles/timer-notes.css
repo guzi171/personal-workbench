@@ -662,3 +662,19 @@
   color: var(--text-secondary);
   white-space: pre-wrap;
 }
+
+/* ---------- mini timer auto mode (keeps 204x44 bounds) ---------- */
+
+.mini-timer[data-auto="true"] .mini-mode-label {
+  font-size: 10.5px;
+  color: var(--mini-muted);
+}
+
+.mini-timer[data-auto="true"][data-auto-state="idle_paused"] .mini-project-dot,
+.mini-timer[data-auto="true"][data-auto-state="manual_paused"] .mini-project-dot {
+  opacity: 0.55;
+}
+
+.mini-timer[data-auto="true"][data-auto-state="waiting"] .mini-project-dot {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--mini-fg) 20%, transparent);
+}

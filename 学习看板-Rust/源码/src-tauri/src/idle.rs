@@ -6,24 +6,44 @@ use tauri::{AppHandle, Emitter};
 use crate::model::now_ms;
 use crate::store::AppStore;
 
-const IDLE_THRESHOLD_MS: i64 = 5 * 60_000;
+pub const IDLE_THRESHOLD_MS: i64 = 5 * 60_000;
+pub const AUTO_ACTIVE_WINDOW_MS: i64 = 10_000;
 
 pub fn spawn(app: AppHandle, store: AppStore) {
     thread::spawn(move || {
         let mut last_tick = now_ms();
         loop {
-            thread::sleep(Duration::from_secs(5));
+            thread::sleep(Duration::from_secs(2));
             let now = now_ms();
             let gap = (now - last_tick).max(0);
             last_tick = now;
+
+            let (idle_ms, input_tick) = system_input_info();
+            let suspend_gap = if gap >= 60_000 { gap } else { 0 };
+            let away = idle_ms.max(suspend_gap);
+
+            if let Some(notice) = store.auto_end_at_midnight(now, away, input_tick) {
+                let _ = app.emit("study://midnight-ended", &notice);
+                crate::tray::update(&app, &store);
+                continue;
+            }
+
+            if store.auto_timer_enabled() {
+                let _ = store.tick_auto_timer(
+                    now,
+                    idle_ms,
+                    suspend_gap,
+                    input_tick,
+                    IDLE_THRESHOLD_MS,
+                    AUTO_ACTIVE_WINDOW_MS,
+                );
+                continue;
+            }
 
             if !store.timer_running() {
                 continue;
             }
 
-            let idle_ms = system_idle_ms();
-            let suspend_gap = if gap >= 60_000 { gap } else { 0 };
-            let away = idle_ms.max(suspend_gap);
             if away < IDLE_THRESHOLD_MS {
                 continue;
             }
@@ -35,8 +55,12 @@ pub fn spawn(app: AppHandle, store: AppStore) {
     });
 }
 
+pub fn current_input_tick() -> Option<u32> {
+    system_input_info().1
+}
+
 #[cfg(windows)]
-fn system_idle_ms() -> i64 {
+fn system_input_info() -> (i64, Option<u32>) {
     use windows_sys::Win32::System::SystemInformation::GetTickCount64;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 
@@ -46,10 +70,10 @@ fn system_idle_ms() -> i64 {
     };
     let ok = unsafe { GetLastInputInfo(&mut info) };
     if ok == 0 {
-        return 0;
+        return (0, None);
     }
     let now = unsafe { GetTickCount64() };
-    idle_elapsed_ms(now, info.dwTime)
+    (idle_elapsed_ms(now, info.dwTime), Some(info.dwTime))
 }
 
 #[cfg(any(windows, test))]
@@ -58,8 +82,8 @@ fn idle_elapsed_ms(now: u64, last_input: u32) -> i64 {
 }
 
 #[cfg(not(windows))]
-fn system_idle_ms() -> i64 {
-    0
+fn system_input_info() -> (i64, Option<u32>) {
+    (0, None)
 }
 
 #[cfg(test)]

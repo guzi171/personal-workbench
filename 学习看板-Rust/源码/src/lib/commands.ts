@@ -25,6 +25,9 @@ export const pauseTimer = () => invoke<AppView>('pause_timer');
 export const toggleTimer = () => invoke<AppView>('toggle_timer');
 export const resumeTimer = (deductMs = 0) => invoke<AppView>('resume_timer', { deductMs });
 export const resetTimer = () => invoke<AppView>('reset_timer');
+export const setAutoTimer = (enabled: boolean) => invoke<AppView>('set_auto_timer', { enabled });
+export const setCountdownPreference = (minutes: number) =>
+  invoke<void>('set_countdown_preference', { minutes });
 
 export const setActiveSubject = (subjectId: string) =>
   invoke<AppView>('set_active_subject', { subjectId });

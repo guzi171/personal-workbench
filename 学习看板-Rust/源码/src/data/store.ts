@@ -8,6 +8,7 @@ import {
   DEFAULT_TIMER,
   type AppMeta,
   type AppView,
+  type AutoTimerState,
   type IdleNotice,
   type ImportMode,
   type ImportPayload,
@@ -27,6 +28,8 @@ export interface StudyDataApi {
   settings: StudySettings;
   timer: TimerState;
   elapsedMs: number;
+  autoTimer: boolean;
+  autoTimerState: AutoTimerState;
   isLoading: boolean;
   restoredTimer: boolean;
   dataDir: string;
@@ -42,6 +45,7 @@ export interface StudyDataApi {
   toggleTimer: () => Promise<void>;
   resumeTimer: (deductMs?: number) => Promise<boolean>;
   resetTimer: () => Promise<boolean>;
+  setAutoTimer: (enabled: boolean) => Promise<boolean>;
   setActiveSubject: (subjectId: string) => Promise<void>;
   switchSubject: (subjectId: string, split: boolean) => Promise<boolean>;
   endTimer: (durationMs: number, note?: string) => Promise<number | null>;
@@ -169,6 +173,8 @@ function useDesktopStudyData(): StudyDataApi {
     settings: view?.settings ?? DEFAULT_SETTINGS,
     timer,
     elapsedMs,
+    autoTimer: view?.autoTimer ?? false,
+    autoTimerState: view?.autoTimerState ?? 'off',
     isLoading: !view || !minDelayDone,
     restoredTimer: view?.restoredTimer ?? false,
     dataDir: view?.dataDir ?? '',
@@ -184,6 +190,7 @@ function useDesktopStudyData(): StudyDataApi {
     toggleTimer: async () => run(commands.toggleTimer()),
     resumeTimer: async (deductMs) => Boolean(await apply(commands.resumeTimer(deductMs))),
     resetTimer: async () => Boolean(await apply(commands.resetTimer())),
+    setAutoTimer: async (enabled) => Boolean(await apply(commands.setAutoTimer(enabled))),
     setActiveSubject: async (subjectId) => {
       await run(commands.setActiveSubject(subjectId));
     },

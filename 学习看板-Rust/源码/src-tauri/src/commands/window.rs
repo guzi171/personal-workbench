@@ -1,7 +1,9 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+use crate::store::AppStore;
 
 static MINI_ENABLED: AtomicBool = AtomicBool::new(false);
 
@@ -169,11 +171,14 @@ pub fn set_mini_timer(app: AppHandle, enabled: bool) -> Result<(), String> {
 pub fn show_mini_menu(
     app: AppHandle,
     window: tauri::WebviewWindow,
+    store: State<'_, AppStore>,
     countdown_minutes: i64,
     show_elapsed: bool,
     timer_status: String,
 ) -> Result<(), String> {
+    let auto_timer = store.auto_timer_enabled();
     let locked = timer_status == "running";
+    let countdown_running = locked && !auto_timer && countdown_minutes > 0;
     let idle = timer_status == "idle";
     let toggle_label = match timer_status.as_str() {
         "running" => "暂停计时",
@@ -193,8 +198,17 @@ pub fn show_mini_menu(
         &app,
         "mini-mode-0",
         "正计时",
-        !locked,
-        countdown_minutes == 0,
+        !countdown_running,
+        !auto_timer && countdown_minutes == 0,
+        None::<&str>,
+    )
+    .map_err(|e| format!("创建菜单项失败：{e}"))?;
+    let mode_auto = CheckMenuItem::with_id(
+        &app,
+        "mini-mode-auto",
+        "自动计时（5 分钟无操作暂停）",
+        !countdown_running,
+        auto_timer,
         None::<&str>,
     )
     .map_err(|e| format!("创建菜单项失败：{e}"))?;
@@ -206,14 +220,14 @@ pub fn show_mini_menu(
             format!("mini-mode-{minutes}"),
             format!("倒计时 {minutes} 分钟"),
             !locked,
-            countdown_minutes == minutes,
+            !auto_timer && countdown_minutes == minutes,
             None::<&str>,
         )
         .map_err(|e| format!("创建菜单项失败：{e}"))?;
         preset_items.push(item);
     }
 
-    let custom_item = if countdown_minutes > 0 && !presets.contains(&countdown_minutes) {
+    let custom_item = if !auto_timer && countdown_minutes > 0 && !presets.contains(&countdown_minutes) {
         Some(
             CheckMenuItem::with_id(
                 &app,
@@ -229,12 +243,12 @@ pub fn show_mini_menu(
         None
     };
 
-    let display_sep = if countdown_minutes > 0 {
+    let display_sep = if !auto_timer && countdown_minutes > 0 {
         Some(PredefinedMenuItem::separator(&app).map_err(|e| format!("创建分隔线失败：{e}"))?)
     } else {
         None
     };
-    let display_item = if countdown_minutes > 0 {
+    let display_item = if !auto_timer && countdown_minutes > 0 {
         Some(
             CheckMenuItem::with_id(
                 &app,
@@ -260,6 +274,7 @@ pub fn show_mini_menu(
         &end_item,
         &sep1,
         &mode_0,
+        &mode_auto,
     ];
     for item in &preset_items {
         items.push(item);
@@ -298,10 +313,44 @@ pub(crate) fn handle_mini_menu_event(app: &AppHandle, event: tauri::menu::MenuEv
             let _ = set_mini_timer(app.clone(), false);
             let _ = app.emit("mini://hidden", ());
         }
+        "mini-mode-auto" => {
+            if let Some(store) = app.try_state::<AppStore>() {
+                let locked = store.view().timer.status == crate::model::TimerStatus::Running;
+                let countdown_running = locked
+                    && !store.auto_timer_enabled()
+                    && crate::tray::current_countdown_minutes_pref() > 0;
+                if countdown_running {
+                    return;
+                }
+                if store.set_auto_timer(true).is_err() {
+                    return;
+                }
+                crate::tray::update(app, &store);
+            }
+        }
         _ => {
             if let Some(raw) = id.strip_prefix("mini-mode-") {
                 if let Ok(minutes) = raw.parse::<i64>() {
-                    let _ = app.emit("study://countdown-minutes", minutes.max(0));
+                    let minutes = minutes.max(0);
+                    if let Some(store) = app.try_state::<AppStore>() {
+                        let locked =
+                            store.view().timer.status == crate::model::TimerStatus::Running;
+                        let countdown_running = locked
+                            && !store.auto_timer_enabled()
+                            && crate::tray::current_countdown_minutes_pref() > 0;
+                        if (minutes > 0 && locked) || countdown_running {
+                            return;
+                        }
+                        if store.auto_timer_enabled() && store.set_auto_timer(false).is_err() {
+                            return;
+                        }
+                        crate::tray::set_countdown_minutes_pref(minutes);
+                        let _ = app.emit("study://countdown-minutes", minutes);
+                        crate::tray::update(app, &store);
+                    } else {
+                        crate::tray::set_countdown_minutes_pref(minutes);
+                        let _ = app.emit("study://countdown-minutes", minutes);
+                    }
                 }
             }
         }

@@ -65,6 +65,16 @@ pub fn reset_timer(store: State<'_, AppStore>) -> Result<AppView, String> {
 }
 
 #[tauri::command]
+pub fn set_countdown_preference(minutes: i64) {
+    crate::tray::set_countdown_minutes_pref(minutes);
+}
+
+#[tauri::command]
+pub fn set_auto_timer(store: State<'_, AppStore>, enabled: bool) -> Result<AppView, String> {
+    store.set_auto_timer(enabled)
+}
+
+#[tauri::command]
 pub fn set_active_subject(
     store: State<'_, AppStore>,
     subject_id: String,

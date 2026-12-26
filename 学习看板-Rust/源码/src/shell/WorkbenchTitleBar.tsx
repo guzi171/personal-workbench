@@ -5,7 +5,7 @@ import { LiveTime } from '../components/LiveTime';
 import { setWindowTheme, windowAction } from '../lib/commands';
 import { isTauri } from '../lib/desktop';
 import { useWindowDrag } from './useWindowDrag';
-import type { TimerState } from '../types';
+import type { AutoTimerState, TimerState } from '../types';
 
 type WindowGlyphKind = 'minimize' | 'maximize' | 'restore' | 'close';
 
@@ -29,8 +29,11 @@ interface WorkbenchTitleBarProps {
   title: string;
   dark: boolean;
   timer: TimerState;
+  autoTimer: boolean;
+  autoTimerState?: AutoTimerState;
   showTimer?: boolean;
   subjectName?: string;
+  subjectColor?: string;
   countdownMs: number;
   canStart: boolean;
   onFocus: () => void;
@@ -42,7 +45,7 @@ interface WorkbenchTitleBarProps {
 }
 
 export function WorkbenchTitleBar({
-  title, dark, timer, showTimer = true, subjectName, countdownMs, canStart, onFocus, onToggle, onEnd,
+  title, dark, timer, autoTimer, autoTimerState, showTimer = true, subjectName, subjectColor, countdownMs, canStart, onFocus, onToggle, onEnd,
   onOpenPalette, onOpenSettings, onWindowError,
 }: WorkbenchTitleBarProps) {
   const [maximized, setMaximized] = useState(false);
@@ -91,14 +94,46 @@ export function WorkbenchTitleBar({
       <span className="wb-topbar-spacer" />
       {showTimer ? (
         <div className="wb-timer-cluster" data-window-drag="false">
-          <div className="wb-current-project" data-status={timer.status}>
-            <span className="wb-status-dot" aria-hidden="true" />
+          <div className="wb-current-project" data-status={timer.status} data-auto-state={autoTimerState}>
+            <span
+              className="wb-status-dot"
+              style={timer.status === 'idle' && subjectColor ? { background: subjectColor } : undefined}
+              aria-hidden="true"
+            />
             {subjectName ? <span className="wb-timer-subject" title={`当前项目：${subjectName}`}>{subjectName}</span> : null}
           </div>
-          <div className="wb-timer-pill" data-status={timer.status}>
-            <button type="button" className="wb-timer-time" onClick={onFocus} title={countdownMs > 0 ? '倒计时剩余时间，去专注页可调整模式' : '打开专注页'}>
-              {countdownMs > 0 && timer.status !== 'idle' ? <span className="wb-timer-mode">剩余</span> : null}
-              <LiveTime timer={timer} countdownMs={countdownMs > 0 ? countdownMs : null} />
+          <div className="wb-timer-pill" data-status={timer.status} data-auto={autoTimer}>
+            <button
+              type="button"
+              className="wb-timer-time"
+              onClick={onFocus}
+              data-auto-state={autoTimerState}
+              title={
+                autoTimer
+                  ? autoTimerState === 'idle_paused'
+                    ? '自动计时：已因 5 分钟无操作暂停，操作电脑自动继续'
+                    : autoTimerState === 'waiting'
+                      ? '自动计时：自动待机中，操作电脑自动开始'
+                      : autoTimerState === 'manual_paused'
+                        ? '自动计时：已手动暂停，点击恢复自动计时'
+                        : '自动计时中：5 分钟无操作将自动暂停并扣除空闲'
+                  : countdownMs > 0
+                    ? '倒计时剩余时间，去专注页可调整模式'
+                    : '打开专注页'
+              }
+            >
+              {autoTimer ? (
+                <span className="wb-timer-mode is-auto" data-auto-state={autoTimerState}>
+                  {autoTimerState === 'idle_paused' || autoTimerState === 'manual_paused'
+                    ? '暂停'
+                    : autoTimerState === 'waiting'
+                      ? '待机'
+                      : '自动'}
+                </span>
+              ) : countdownMs > 0 && timer.status !== 'idle' ? (
+                <span className="wb-timer-mode">剩余</span>
+              ) : null}
+              <LiveTime timer={timer} countdownMs={!autoTimer && countdownMs > 0 ? countdownMs : null} />
             </button>
             <button type="button" className={`wb-round-btn${timer.status === 'running' ? '' : ' wb-round-btn-primary'}`} onClick={onToggle} aria-label={timer.status === 'running' ? '暂停计时' : '开始计时'} disabled={!canStart}>
               {timer.status === 'running' ? <Pause size={13} aria-hidden="true" /> : <Play size={13} aria-hidden="true" />}

@@ -1,10 +1,18 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { StudyDataApi } from './store';
+import {
+  AUTO_IDLE_THRESHOLD_MS,
+  AUTO_RESTART_COOLDOWN_MS,
+  computeAutoIdlePause,
+  computeMidnightAutoEnd,
+  resolveAutoTimerState,
+} from '../lib/autoTimer';
 import {
   DEFAULT_META,
   DEFAULT_SETTINGS,
   DEFAULT_TIMER,
   type AppView,
+  type AutoTimerState,
   type ImportMode,
   type ImportPayload,
   type ImportResult,
@@ -18,7 +26,7 @@ import {
 
 const STORAGE_KEY = 'study-board:v5-local';
 
-type LocalState = Omit<AppView, 'elapsedMs'>;
+type LocalState = Omit<AppView, 'elapsedMs' | 'autoTimer' | 'autoTimerState'>;
 
 function timerSpans(timer: TimerState, now: number, limit = Infinity) {
   const spans = [...(timer.activeSpans ?? [])];
@@ -207,9 +215,21 @@ function readState(): LocalState {
         ? parsed.currentTaskId
         : null;
     const rawTimer = parsed.timer ?? DEFAULT_TIMER;
+    const now = Date.now();
+    const midnight = computeMidnightAutoEnd(rawTimer, now);
     const elapsed = Math.max(0, rawTimer.accumulatedMs ?? 0);
-    const timer: TimerState =
-      elapsed > 1000
+    const timer: TimerState = midnight.triggered
+      ? {
+          status: 'idle',
+          subjectId: ids.has(rawTimer.subjectId)
+            ? rawTimer.subjectId
+            : subjects[0].id,
+          taskId: null,
+          accumulatedMs: 0,
+          startedAt: null,
+          activeSpans: [],
+        }
+      : elapsed > 1000
         ? {
             status: 'paused',
             subjectId: ids.has(rawTimer.subjectId)
@@ -232,11 +252,28 @@ function readState(): LocalState {
             accumulatedMs: 0,
             startedAt: null,
           };
+    let nextSessions = sessions;
+    if (midnight.triggered && midnight.saved) {
+      nextSessions = [
+        ...sessions,
+        {
+          id: `session-local-midnight-${now}`,
+          subjectId: timer.subjectId,
+          startTs: midnight.activeSpans[0].startTs,
+          endTs: midnight.activeSpans[midnight.activeSpans.length - 1].endTs,
+          ms: midnight.durationMs,
+          activeSpans: midnight.activeSpans,
+          source: 'timer',
+          createdAt: now,
+          taskId: rawTimer.taskId ?? undefined,
+        },
+      ];
+    }
     return {
       version: 5,
       savedAt: parsed.savedAt ?? Date.now(),
       subjects,
-      sessions,
+      sessions: nextSessions,
       tasks,
       notes,
       currentTaskId,
@@ -258,7 +295,7 @@ function readState(): LocalState {
           : [],
       },
       timer,
-      restoredTimer: timer.status === 'paused',
+      restoredTimer: !midnight.triggered && timer.status === 'paused',
       dataDir: parsed.dataDir ?? 'localStorage（浏览器预览）',
       meta: { ...DEFAULT_META, ...(parsed.meta ?? {}) },
       saveError: null,
@@ -276,6 +313,9 @@ export function useLocalStudyData(): StudyDataApi {
   const [state, setState] = useState<LocalState>(readState);
   const [actionError, setActionError] = useState<string | null>(null);
   const [tick, setTick] = useState(() => Date.now());
+  const lastInputRef = useRef(Date.now());
+  const cooldownUntilRef = useRef(0);
+  const autoTimer = Boolean(state.meta.autoTimer);
 
   useEffect(() => {
     try {
@@ -293,6 +333,163 @@ export function useLocalStudyData(): StudyDataApi {
     const interval = window.setInterval(() => setTick(Date.now()), 500);
     return () => window.clearInterval(interval);
   }, [state.timer.status]);
+
+  useEffect(() => {
+    const markActivity = () => {
+      lastInputRef.current = Date.now();
+    };
+    const events: Array<keyof WindowEventMap> = ['pointerdown', 'keydown', 'wheel'];
+    for (const event of events) {
+      window.addEventListener(event, markActivity, { passive: true });
+    }
+    const interval = window.setInterval(() => {
+      const now = Date.now();
+      autoRuntimeCommitRef.current((previous) => {
+        const idleMs = Math.max(0, now - lastInputRef.current);
+        const result = computeMidnightAutoEnd(previous.timer, now, idleMs);
+        if (!result.triggered) return previous;
+        cooldownUntilRef.current = now + 3_000;
+        const subjectId =
+          previous.subjects.find((subject) => subject.id === previous.timer.subjectId)
+            ?.id ?? previous.subjects[0]?.id ?? previous.timer.subjectId;
+        const sessions = result.saved
+          ? [
+              ...previous.sessions,
+              {
+                id: `session-local-midnight-${now}`,
+                subjectId,
+                startTs: result.activeSpans[0].startTs,
+                endTs: result.activeSpans[result.activeSpans.length - 1].endTs,
+                ms: result.durationMs,
+                activeSpans: result.activeSpans,
+                source: 'timer' as const,
+                createdAt: now,
+                taskId: previous.timer.taskId ?? undefined,
+              },
+            ]
+          : previous.sessions;
+        return {
+          ...previous,
+          sessions,
+          meta: { ...previous.meta, autoTimerManualPaused: false },
+          timer: {
+            status: 'idle',
+            subjectId,
+            taskId: null,
+            accumulatedMs: 0,
+            startedAt: null,
+            activeSpans: [],
+          },
+        };
+      });
+    }, 2_000);
+    return () => {
+      for (const event of events) window.removeEventListener(event, markActivity);
+      window.clearInterval(interval);
+    };
+  }, []);
+
+  const autoRuntimeCommitRef = useRef<(producer: (previous: LocalState) => LocalState) => void>(
+    () => undefined,
+  );
+
+  useEffect(() => {
+    if (!autoTimer) return;
+    const markActivity = (event: Event) => {
+      const now = Date.now();
+      lastInputRef.current = now;
+      if (now < cooldownUntilRef.current) return;
+      if (event.target instanceof HTMLElement && event.target.closest('dialog[open]')) {
+        return;
+      }
+      autoRuntimeCommitRef.current((previous) => {
+        if (
+          !previous.meta.autoTimer ||
+          previous.meta.autoTimerManualPaused ||
+          previous.subjects.length === 0 ||
+          previous.timer.status === 'running'
+        ) {
+          return previous;
+        }
+        const spans = previous.timer.activeSpans ?? [];
+        const lastSpanEnd = spans.length ? spans[spans.length - 1].endTs : 0;
+        const startAt = Math.max(now, lastSpanEnd);
+        if (previous.timer.status === 'paused') {
+          return {
+            ...previous,
+            timer: {
+              ...previous.timer,
+              status: 'running',
+              startedAt: startAt,
+            },
+          };
+        }
+        const currentTask = previous.tasks.find(
+          (task) => task.id === previous.currentTaskId,
+        );
+        return {
+          ...previous,
+          timer: {
+            status: 'running',
+            subjectId:
+              currentTask?.subjectId ??
+              previous.subjects.find((s) => s.id === previous.timer.subjectId)?.id ??
+              previous.subjects[0].id,
+            taskId: currentTask?.id ?? null,
+            accumulatedMs: 0,
+            startedAt: startAt,
+          },
+        };
+      });
+    };
+    const events: Array<keyof WindowEventMap> = [
+      'pointerdown',
+      'keydown',
+      'wheel',
+    ];
+    for (const event of events) {
+      window.addEventListener(event, markActivity, { passive: true });
+    }
+    const interval = window.setInterval(() => {
+      const now = Date.now();
+      const idleMs = now - lastInputRef.current;
+      if (idleMs < AUTO_IDLE_THRESHOLD_MS) return;
+      autoRuntimeCommitRef.current((previous) => {
+        if (!previous.meta.autoTimer || previous.timer.status !== 'running') return previous;
+        const paused = computeAutoIdlePause(previous.timer, now, idleMs);
+        cooldownUntilRef.current = now + AUTO_RESTART_COOLDOWN_MS;
+        if (paused.accumulatedMs < 1_000) {
+          return {
+            ...previous,
+            timer: {
+              status: 'idle',
+              subjectId: previous.timer.subjectId,
+              taskId: null,
+              accumulatedMs: 0,
+              startedAt: null,
+              activeSpans: [],
+            },
+          };
+        }
+        return {
+          ...previous,
+          timer: {
+            ...previous.timer,
+            status: 'paused',
+            accumulatedMs: paused.accumulatedMs,
+            activeSpans: paused.activeSpans,
+            startedAt: null,
+          },
+        };
+      });
+    }, 2_000);
+    return () => {
+      for (const event of events) {
+        window.removeEventListener(event, markActivity);
+      }
+      window.clearInterval(interval);
+    };
+  }, [autoTimer]);
 
   const elapsedMs =
     state.timer.status === 'running'
@@ -321,14 +518,39 @@ export function useLocalStudyData(): StudyDataApi {
     setActionError(null);
     return next;
   };
+  const autoRuntimeCommitRefUpdate = useCallback(
+    (producer: (previous: LocalState) => LocalState) => {
+      setState((previous) => {
+        const next = producer(previous);
+        if (next === previous) return previous;
+        try {
+          window.localStorage.setItem(
+            STORAGE_KEY,
+            JSON.stringify({ ...next, savedAt: Date.now() }),
+          );
+          setActionError(null);
+          return next;
+        } catch {
+          setActionError('无法写入浏览器本地存储，本次操作未保存。');
+          return previous;
+        }
+      });
+    },
+    [],
+  );
+  autoRuntimeCommitRef.current = autoRuntimeCommitRefUpdate;
 
   const startTimer = async () => {
+    cooldownUntilRef.current = 0;
+    lastInputRef.current = Date.now();
     commit((previous) => {
       if (previous.subjects.length === 0) return previous;
       if (previous.timer.status === 'running') return previous;
+      const meta = { ...previous.meta, autoTimerManualPaused: false };
       if (previous.timer.status === 'paused') {
         return {
           ...previous,
+          meta,
           timer: {
             ...previous.timer,
             status: 'running',
@@ -341,6 +563,7 @@ export function useLocalStudyData(): StudyDataApi {
       );
       return {
         ...previous,
+        meta,
         timer: {
           status: 'running',
           subjectId:
@@ -357,21 +580,30 @@ export function useLocalStudyData(): StudyDataApi {
     });
   };
 
-  const pauseTimer = async () =>
-    commit((previous) => {
-      if (previous.timer.status !== 'running') return previous;
-      const { activeSpans, duration } = timerSpans(previous.timer, Date.now());
-      return {
-        ...previous,
-        timer: {
-          ...previous.timer,
-          status: 'paused',
-          accumulatedMs: duration,
-          activeSpans,
-          startedAt: null,
-        },
-      };
-    })?.timer ?? null;
+  const pauseTimer = async () => {
+    return (
+      commit((previous) => {
+        if (previous.timer.status !== 'running') {
+          if (!previous.meta.autoTimer || previous.meta.autoTimerManualPaused) return previous;
+          return { ...previous, meta: { ...previous.meta, autoTimerManualPaused: true } };
+        }
+        const { activeSpans, duration } = timerSpans(previous.timer, Date.now());
+        return {
+          ...previous,
+          meta: previous.meta.autoTimer
+            ? { ...previous.meta, autoTimerManualPaused: true }
+            : previous.meta,
+          timer: {
+            ...previous.timer,
+            status: 'paused',
+            accumulatedMs: duration,
+            activeSpans,
+            startedAt: null,
+          },
+        };
+      })?.timer ?? null
+    );
+  };
 
   const toggleTimer = async () => {
     if (state.timer.status === 'running') await pauseTimer();
@@ -383,12 +615,15 @@ export function useLocalStudyData(): StudyDataApi {
       setActionError('当前没有暂停的计时。');
       return false;
     }
+    cooldownUntilRef.current = 0;
+    lastInputRef.current = Date.now();
     return Boolean(commit((previous) => {
       const now = Date.now();
       const duration = previous.timer.accumulatedMs - Math.max(0, deductMs);
       const spans = deductMs > 0 ? timerSpans(previous.timer, now, duration) : null;
       return {
         ...previous,
+        meta: { ...previous.meta, autoTimerManualPaused: false },
         timer: {
           ...previous.timer,
           status: 'running',
@@ -400,9 +635,11 @@ export function useLocalStudyData(): StudyDataApi {
     }));
   };
 
-  const resetTimer = async () =>
-    Boolean(commit((previous) => ({
+  const resetTimer = async () => {
+    cooldownUntilRef.current = Date.now() + AUTO_RESTART_COOLDOWN_MS;
+    return Boolean(commit((previous) => ({
       ...previous,
+      meta: { ...previous.meta, autoTimerManualPaused: false },
       timer: {
         status: 'idle',
         subjectId:
@@ -414,8 +651,25 @@ export function useLocalStudyData(): StudyDataApi {
         taskId: null,
         accumulatedMs: 0,
         startedAt: null,
+        activeSpans: [],
       },
     })));
+  };
+
+  const setAutoTimer = async (enabled: boolean) => {
+    lastInputRef.current = Date.now();
+    return Boolean(commit((previous) => {
+      const nextMeta = { ...previous.meta, autoTimer: enabled, autoTimerManualPaused: false };
+      cooldownUntilRef.current =
+        enabled && previous.timer.status !== 'running'
+          ? Date.now() + AUTO_RESTART_COOLDOWN_MS * 0.6
+          : 0;
+      return {
+        ...previous,
+        meta: nextMeta,
+      };
+    }));
+  };
 
   const setActiveSubject = async (subjectId: string) => {
     if (state.timer.status !== 'idle') {
@@ -445,8 +699,10 @@ export function useLocalStudyData(): StudyDataApi {
         ?.id ?? state.subjects[0]?.id;
     if (!subjectId) return null;
     const session = timerSession({ ...state.timer, subjectId }, Date.now(), durationMs, note);
+    cooldownUntilRef.current = Date.now() + AUTO_RESTART_COOLDOWN_MS;
     const saved = commit((previous) => ({
       ...previous,
+      meta: { ...previous.meta, autoTimerManualPaused: false },
       sessions: session ? [...previous.sessions, session] : previous.sessions,
       timer: {
         status: 'idle',
@@ -757,7 +1013,7 @@ export function useLocalStudyData(): StudyDataApi {
         accumulatedMs: 0,
         startedAt: null,
       },
-      meta: { ...DEFAULT_META, onboardingDone: true },
+      meta: { ...DEFAULT_META, autoTimer: Boolean(state.meta.autoTimer), onboardingDone: true },
     })));
   };
 
@@ -923,6 +1179,12 @@ export function useLocalStudyData(): StudyDataApi {
     })));
   };
 
+  const autoTimerState: AutoTimerState = resolveAutoTimerState(
+    autoTimer,
+    state.timer.status,
+    Boolean(state.meta.autoTimerManualPaused),
+  );
+
   return {
     subjects: state.subjects,
     sessions: state.sessions,
@@ -930,6 +1192,8 @@ export function useLocalStudyData(): StudyDataApi {
     settings: state.settings,
     timer: state.timer,
     elapsedMs,
+    autoTimer,
+    autoTimerState,
     isLoading: false,
     restoredTimer: state.restoredTimer,
     dataDir: state.dataDir,
@@ -945,6 +1209,7 @@ export function useLocalStudyData(): StudyDataApi {
     toggleTimer,
     resumeTimer,
     resetTimer,
+    setAutoTimer,
     setActiveSubject,
     switchSubject,
     endTimer,

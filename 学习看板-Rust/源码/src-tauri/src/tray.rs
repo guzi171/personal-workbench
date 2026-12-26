@@ -1,7 +1,8 @@
 use std::thread;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, Wry};
 
@@ -10,20 +11,61 @@ use crate::store::AppStore;
 
 pub struct TrayHandles {
     pub status: MenuItem<Wry>,
+    pub mode_submenu: Submenu<Wry>,
+    pub mode_stopwatch: CheckMenuItem<Wry>,
+    pub mode_auto: CheckMenuItem<Wry>,
+    pub mode_presets: Vec<CheckMenuItem<Wry>>,
     pub toggle: MenuItem<Wry>,
     pub end: MenuItem<Wry>,
+}
+
+pub const TRAY_COUNTDOWN_PRESETS: [i64; 4] = [15, 25, 45, 60];
+static COUNTDOWN_MINUTES_PREF: AtomicI64 = AtomicI64::new(0);
+
+pub fn set_countdown_minutes_pref(minutes: i64) {
+    COUNTDOWN_MINUTES_PREF.store(minutes.max(0), Ordering::Relaxed);
+}
+
+pub(crate) fn current_countdown_minutes_pref() -> i64 {
+    COUNTDOWN_MINUTES_PREF.load(Ordering::Relaxed).max(0)
 }
 
 pub fn build_tray(app: &tauri::App, store: &AppStore) -> tauri::Result<()> {
     let status = MenuItem::with_id(app, "status", "状态：空闲", false, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
     let show = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
+    let mode_stopwatch = CheckMenuItem::with_id(app, "tray-mode-0", "正计时", true, true, None::<&str>)?;
+    let mode_auto = CheckMenuItem::with_id(
+        app,
+        "tray-mode-auto",
+        "自动计时（5 分钟无操作暂停）",
+        true,
+        false,
+        None::<&str>,
+    )?;
+    let mode_sep = PredefinedMenuItem::separator(app)?;
+    let mut mode_presets = Vec::with_capacity(TRAY_COUNTDOWN_PRESETS.len());
+    for minutes in TRAY_COUNTDOWN_PRESETS {
+        mode_presets.push(CheckMenuItem::with_id(
+            app,
+            format!("tray-mode-{minutes}"),
+            format!("倒计时 {minutes} 分钟"),
+            true,
+            false,
+            None::<&str>,
+        )?);
+    }
+    let mut mode_refs: Vec<&dyn tauri::menu::IsMenuItem<Wry>> = vec![&mode_stopwatch, &mode_auto, &mode_sep];
+    for item in &mode_presets {
+        mode_refs.push(item);
+    }
+    let mode_submenu = Submenu::with_items(app, "计时模式", true, &mode_refs)?;
     let toggle = MenuItem::with_id(app, "toggle", "开始计时", true, None::<&str>)?;
     let end = MenuItem::with_id(app, "end", "结束并保存", false, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出个人工作台", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
-        &[&status, &separator, &show, &toggle, &end, &quit],
+        &[&status, &separator, &show, &mode_submenu, &toggle, &end, &quit],
     )?;
 
     TrayIconBuilder::with_id("main-tray")
@@ -33,6 +75,9 @@ pub fn build_tray(app: &tauri::App, store: &AppStore) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => show_main(app),
+            id if id.starts_with("tray-mode-") => {
+                handle_mode_event(app, id);
+            }
             "toggle" => {
                 let _ = app.emit("shortcut-start-pause", ());
                 show_main(app);
@@ -63,11 +108,45 @@ pub fn build_tray(app: &tauri::App, store: &AppStore) -> tauri::Result<()> {
 
     app.manage(TrayHandles {
         status,
+        mode_submenu,
+        mode_stopwatch,
+        mode_auto,
+        mode_presets,
         toggle,
         end,
     });
     update(app.handle(), store);
     Ok(())
+}
+
+fn handle_mode_event(app: &AppHandle, id: &str) {
+    let Some(store) = app.try_state::<AppStore>() else {
+        return;
+    };
+    let view = store.view();
+    let locked = view.timer.status == TimerStatus::Running;
+    let countdown_running =
+        locked && !view.auto_timer && current_countdown_minutes_pref() > 0;
+    if id == "tray-mode-auto" {
+        if view.auto_timer || !countdown_running {
+            let _ = store.set_auto_timer(true);
+        }
+        return;
+    }
+    if let Some(raw) = id.strip_prefix("tray-mode-") {
+        if let Ok(minutes) = raw.parse::<i64>() {
+            let minutes = minutes.max(0);
+            if (minutes > 0 && locked) || countdown_running {
+                return;
+            }
+            if view.auto_timer && store.set_auto_timer(false).is_err() {
+                return;
+            }
+            set_countdown_minutes_pref(minutes);
+            let _ = app.emit("study://countdown-minutes", minutes);
+            update(app, &store);
+        }
+    }
 }
 
 pub fn spawn_updater(app: AppHandle, store: AppStore) {
@@ -81,9 +160,25 @@ pub fn update(app: &AppHandle, store: &AppStore) {
     let view = store.view();
     let handles = app.state::<TrayHandles>();
     let status = match view.timer.status {
-        TimerStatus::Idle => "空闲",
-        TimerStatus::Running => "计时中",
-        TimerStatus::Paused => "已暂停",
+        TimerStatus::Idle => {
+            if view.auto_timer {
+                "自动待机"
+            } else {
+                "空闲"
+            }
+        }
+        TimerStatus::Running => {
+            if view.auto_timer {
+                "自动计时中"
+            } else {
+                "计时中"
+            }
+        }
+        TimerStatus::Paused => match view.auto_timer_state {
+            crate::model::AutoTimerState::IdlePaused => "已自动暂停",
+            crate::model::AutoTimerState::ManualPaused => "已手动暂停",
+            _ => "已暂停",
+        },
     };
     let elapsed = format_elapsed(view.elapsed_ms);
     let status_text = format!("状态：{status} · {elapsed}");
@@ -93,6 +188,33 @@ pub fn update(app: &AppHandle, store: &AppStore) {
         TimerStatus::Paused => "继续计时",
         TimerStatus::Idle => "开始计时",
     };
+    let mode_pref = current_countdown_minutes_pref();
+    let locked = view.timer.status == TimerStatus::Running;
+    let countdown_running = locked && !view.auto_timer && mode_pref > 0;
+    let _ = handles.mode_stopwatch.set_enabled(!countdown_running);
+    let _ = handles.mode_stopwatch.set_checked(!view.auto_timer && mode_pref == 0);
+    let _ = handles.mode_auto.set_enabled(!countdown_running);
+    let _ = handles.mode_auto.set_checked(view.auto_timer);
+    for item in &handles.mode_presets {
+        let _ = item.set_enabled(!locked);
+    }
+    for (index, minutes) in TRAY_COUNTDOWN_PRESETS.iter().enumerate() {
+        if let Some(item) = handles.mode_presets.get(index) {
+            let _ = item.set_checked(!view.auto_timer && mode_pref == *minutes);
+        }
+    }
+    let mode_label = if view.auto_timer {
+        "计时模式：自动计时"
+    } else if mode_pref > 0 {
+        if TRAY_COUNTDOWN_PRESETS.contains(&mode_pref) {
+            "计时模式：倒计时"
+        } else {
+            "计时模式：自定义倒计时"
+        }
+    } else {
+        "计时模式：正计时"
+    };
+    let _ = handles.mode_submenu.set_text(mode_label);
     let _ = handles.toggle.set_text(toggle_text);
     let _ = handles
         .toggle

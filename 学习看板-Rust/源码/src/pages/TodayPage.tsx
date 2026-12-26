@@ -29,7 +29,8 @@ import { sortLauncherItems } from '../lib/launcherView';
 import { TopicPicker } from '../components/TopicPicker';
 import { CountdownPicker } from '../components/CountdownPicker';
 import { LiveTime } from '../components/LiveTime';
-import { countdownTargetMs } from '../lib/countdown';
+import { countdownTargetMs, formatCountdownLabel } from '../lib/countdown';
+import { autoTimerHint, autoTimerStatusLabel } from '../lib/autoTimer';
 import type { WorkbenchView } from '../shell/Sidebar';
 
 interface TodayPageProps {
@@ -37,6 +38,7 @@ interface TodayPageProps {
   now: number;
   countdownMinutes: number;
   onCountdownChange: (minutes: number) => void;
+  onAutoTimerChange: (enabled: boolean) => void;
   launcher: LauncherState | null;
   onNavigate: (view: WorkbenchView) => void;
   onToggle: () => void;
@@ -53,6 +55,15 @@ const STATUS_COPY: Record<TimerState['status'], string> = {
   paused: '已暂停',
 };
 
+function formatWeekBarMinutes(totalMin: number): string {
+  if (totalMin <= 0) return '';
+  if (totalMin < 1) return '<1m';
+  const rounded = Math.round(totalMin);
+  if (rounded < 60) return `${rounded}m`;
+  const hours = Math.round((rounded / 60) * 10) / 10;
+  return `${hours}h`;
+}
+
 const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'];
 
 export function TodayPage({
@@ -60,6 +71,7 @@ export function TodayPage({
   now,
   countdownMinutes,
   onCountdownChange,
+  onAutoTimerChange,
   launcher,
   onNavigate,
   onToggle,
@@ -173,6 +185,10 @@ export function TodayPage({
         ? '继续'
         : '开始专注';
   const PrimaryIcon = data.timer.status === 'running' ? Pause : Play;
+  const statusLabel = data.autoTimer
+    ? autoTimerStatusLabel(data.autoTimerState)
+    : STATUS_COPY[data.timer.status];
+  const autoHint = autoTimerHint(data.autoTimerState, data.subjects.length > 0);
 
   return (
     <div className="wb-page">
@@ -193,18 +209,31 @@ export function TodayPage({
         </div>
       </header>
 
-      <section className="wb-card today-hero" aria-label="今日专注">
+      <section
+        className="wb-card today-hero"
+        data-status={data.timer.status}
+        data-auto={data.autoTimer}
+        data-auto-state={data.autoTimerState}
+        aria-label="今日专注"
+      >
         <div className="today-hero-main">
           <div className="today-hero-top">
-            <span className="today-status" data-status={data.timer.status}>
+            <span
+              className="today-status"
+              data-status={data.timer.status}
+              data-auto={data.autoTimer}
+              data-auto-state={data.autoTimerState}
+            >
               <span className="today-status-dot" aria-hidden="true" />
-              {STATUS_COPY[data.timer.status]}
+              {statusLabel}
             </span>
             <div className="today-pickers">
               <CountdownPicker
                 minutes={countdownMinutes}
+                autoTimer={data.autoTimer}
                 status={data.timer.status}
                 onChange={onCountdownChange}
+                onAutoTimerChange={onAutoTimerChange}
               />
               <TopicPicker
                 subjects={data.subjects}
@@ -221,31 +250,40 @@ export function TodayPage({
             timer={data.timer}
             className="today-time"
             countdownMs={
-              countdownMinutes > 0 ? countdownTargetMs(countdownMinutes) : null
+              !data.autoTimer && countdownMinutes > 0
+                ? countdownTargetMs(countdownMinutes)
+                : null
             }
           />
 
-          <p className="today-caption">
-            {data.settings.goalMode === 'weekly'
-              ? weekMin >= weeklyTarget
-                ? `本周目标 ${formatMinutesCN(weeklyTarget)} · 已达标`
-                : `本周目标 ${formatMinutesCN(weeklyTarget)} · 还差 ${formatMinutesCN(
-                    weeklyTarget - weekMin,
-                  )}`
-              : `今日目标 ${formatMinutesCN(data.settings.dailyGoalMin)}`}
-            {countdownMinutes > 0 ? (
-              <span className="today-caption-mode">
-                {' · '}
+          <div className="today-caption-group">
+            <p className="today-caption">
+              {data.settings.goalMode === 'weekly'
+                ? weekMin >= weeklyTarget
+                  ? `本周目标 ${formatMinutesCN(weeklyTarget)} · 已达标`
+                  : `本周目标 ${formatMinutesCN(weeklyTarget)} · 还差 ${formatMinutesCN(
+                      weeklyTarget - weekMin,
+                    )}`
+                : `今日目标 ${formatMinutesCN(data.settings.dailyGoalMin)}`}
+            </p>
+            {data.autoTimer ? (
+              <p className="today-caption today-caption-mode is-auto" data-auto-state={data.autoTimerState}>
+                {autoHint}
+              </p>
+            ) : countdownMinutes > 0 ? (
+              <p className="today-caption today-caption-mode">
+                倒计时 {formatCountdownLabel(countdownMinutes)}
                 {data.timer.status !== 'idle' ? (
                   <>
-                    已专注 <LiveTime timer={data.timer} className="inline-elapsed" />
+                    {' · 已专注 '}
+                    <LiveTime timer={data.timer} className="inline-elapsed" />
                   </>
                 ) : (
-                  `到点自动暂停保存`
+                  '，结束会自动暂停并弹出保存。'
                 )}
-              </span>
+              </p>
             ) : null}
-          </p>
+          </div>
 
           <div className="today-actions">
             <button
@@ -277,7 +315,7 @@ export function TodayPage({
         </div>
 
         <div className="today-hero-side">
-          <div className="today-ring-wrap">
+          <div className="today-ring-wrap" data-achieved={weekProgress >= 1}>
             <svg width="126" height="126" viewBox="0 0 126 126" aria-hidden="true">
               <circle
                 cx="63"
@@ -293,7 +331,7 @@ export function TodayPage({
                 cy="63"
                 r={ringRadius}
                 fill="none"
-                stroke="var(--accent)"
+                stroke={weekProgress >= 1 ? 'var(--success-solid)' : 'var(--accent)'}
                 strokeWidth="7"
                 strokeLinecap="round"
                 strokeDasharray={circumference}
@@ -360,7 +398,7 @@ export function TodayPage({
                     </div>
                     <span className="week-label">周{WEEKDAYS[index]}</span>
                     <span className="week-minutes">
-                      {day.totalMin > 0 ? Math.round(day.totalMin) || '<1' : ''}
+                      {formatWeekBarMinutes(day.totalMin)}
                     </span>
                   </div>
                 );

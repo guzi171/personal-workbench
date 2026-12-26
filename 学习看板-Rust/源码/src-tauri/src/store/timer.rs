@@ -149,3 +149,87 @@ pub(super) fn timer_session(
     })
 }
 
+pub(super) fn crossed_midnight(timer: &StoredTimer, today_start: i64) -> bool {
+    if timer.status == TimerStatus::Idle {
+        return false;
+    }
+    timer
+        .active_spans
+        .first()
+        .map(|span| span.start_ts)
+        .or(timer.started_at)
+        .is_some_and(|start| start < today_start)
+}
+
+pub(super) fn settle_midnight_timer(
+    data: &mut AppData,
+    now: i64,
+    away_ms: i64,
+    idle_threshold_ms: i64,
+) -> Option<MidnightEndedNotice> {
+    let today_start = stats::day_start_ms(now);
+    if !crossed_midnight(&data.timer, today_start) {
+        return None;
+    }
+
+    let effective_end = if data.timer.status == TimerStatus::Running {
+        let started_at = data.timer.started_at.unwrap_or(now);
+        if away_ms >= idle_threshold_ms {
+            (now - away_ms).max(started_at)
+        } else {
+            now
+        }
+    } else {
+        now
+    };
+
+    let active_spans: Vec<ActiveSpan> = timer_spans(&data.timer, effective_end)
+        .into_iter()
+        .filter(|span| span.start_ts < today_start)
+        .map(|span| ActiveSpan {
+            start_ts: span.start_ts,
+            end_ts: span.end_ts.min(today_start),
+        })
+        .filter(|span| span.start_ts > 0 && span.start_ts < span.end_ts)
+        .collect();
+    let ms = span_total(&active_spans);
+    let subject_id = valid_subject_id(data, &data.timer.subject_id);
+    let has_subject = !subject_id.is_empty()
+        && data.subjects.iter().any(|subject| subject.id == subject_id);
+
+    let mut saved = false;
+    if ms >= 1_000 && has_subject && !active_spans.is_empty() {
+        let session = StudySession {
+            id: new_id("session-timer"),
+            subject_id: subject_id.clone(),
+            start_ts: active_spans[0].start_ts,
+            end_ts: active_spans.last().map(|span| span.end_ts).unwrap_or(today_start),
+            ms,
+            active_spans,
+            note: None,
+            source: SessionSource::Timer,
+            created_at: Some(now),
+            updated_at: None,
+            client_id: None,
+            client_seq: None,
+            task_id: data.timer.task_id.clone(),
+        };
+        data.sessions.push(session);
+        saved = true;
+    }
+
+    let subject_name = subject_name(&data.subjects, &subject_id);
+    data.timer = StoredTimer {
+        subject_id: subject_id.clone(),
+        ..StoredTimer::default()
+    };
+    data.meta.auto_timer_manual_paused = false;
+
+    Some(MidnightEndedNotice {
+        duration_ms: if saved { ms } else { 0 },
+        subject_id,
+        subject_name,
+        saved,
+    })
+}
+

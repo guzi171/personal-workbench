@@ -5,17 +5,19 @@ export const MAX_COUNTDOWN_MINUTES = 24 * 60;
 export interface CountdownPreset {
   minutes: number;
   label: string;
+  shortLabel: string;
 }
 
+export const COUNTDOWN_DURATION_PRESETS: CountdownPreset[] = [
+  { minutes: 15, label: '15 分钟', shortLabel: '15m' },
+  { minutes: 25, label: '25 分钟', shortLabel: '25m' },
+  { minutes: 45, label: '45 分钟', shortLabel: '45m' },
+  { minutes: 60, label: '60 分钟', shortLabel: '1h' },
+];
+
 export const COUNTDOWN_PRESETS: CountdownPreset[] = [
-  { minutes: 0, label: '正计时' },
-  { minutes: 1, label: '1 分钟' },
-  { minutes: 5, label: '5 分钟' },
-  { minutes: 15, label: '15 分钟' },
-  { minutes: 25, label: '25 分钟' },
-  { minutes: 45, label: '45 分钟' },
-  { minutes: 60, label: '60 分钟' },
-  { minutes: 90, label: '90 分钟' },
+  { minutes: 0, label: '正计时', shortLabel: '' },
+  ...COUNTDOWN_DURATION_PRESETS,
 ];
 
 export type CustomCountdownResult =
@@ -90,7 +92,9 @@ export function countdownProgressRatio(
 export function miniModeLabel(
   countingDown: boolean,
   showElapsed: boolean,
-): '正计时' | '倒计时' | '已专注' {
+  autoTimer = false,
+): '正计时' | '自动计时' | '倒计时' | '已专注' {
+  if (autoTimer) return '自动计时';
   if (!countingDown) return '正计时';
   return showElapsed ? '已专注' : '倒计时';
 }
@@ -100,8 +104,21 @@ export function formatMiniTimerTooltip(input: {
   subjectName: string;
   countdownMinutes: number;
   showElapsed: boolean;
+  autoTimer?: boolean;
+  autoTimerState?: string;
 }): string {
-  const { actionLabel, subjectName, countdownMinutes, showElapsed } = input;
+  const { actionLabel, subjectName, countdownMinutes, showElapsed, autoTimer = false } = input;
+  if (autoTimer) {
+    const stateText =
+      input.autoTimerState === 'idle_paused'
+        ? '已自动暂停，操作电脑自动继续'
+        : input.autoTimerState === 'manual_paused'
+          ? '已手动暂停'
+          : input.autoTimerState === 'waiting'
+            ? '自动待机，操作电脑自动开始'
+            : '自动计时中，5 分钟无操作自动暂停';
+    return `${actionLabel} · ${subjectName} · ${stateText}（右键切换）`;
+  }
   if (countdownMinutes <= 0) {
     return `${actionLabel} · ${subjectName} · 正计时（右键切换模式）`;
   }

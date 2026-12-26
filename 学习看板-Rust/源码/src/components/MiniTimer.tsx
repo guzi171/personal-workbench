@@ -28,7 +28,8 @@ export function MiniTimer() {
   const data = useStudyData();
   useTheme();
   const { countdownMinutes } = useCountdown();
-  const countdownMs = countdownTargetMs(countdownMinutes);
+  const effectiveCountdownMinutes = data.autoTimer ? 0 : countdownMinutes;
+  const countdownMs = countdownTargetMs(effectiveCountdownMinutes);
   const [taskbarLight, setTaskbarLight] = useState(true);
   const [showElapsed, setShowElapsed] = useState(readShowElapsed);
   const [, setTick] = useState(0);
@@ -110,7 +111,7 @@ export function MiniTimer() {
     event.preventDefault();
     if (!isTauri()) return;
     void showMiniMenu({
-      countdownMinutes,
+      countdownMinutes: effectiveCountdownMinutes,
       showElapsed,
       timerStatus: data.timer.status,
     }).catch(() => undefined);
@@ -127,8 +128,10 @@ export function MiniTimer() {
   const tooltip = formatMiniTimerTooltip({
     actionLabel: label,
     subjectName: subject?.name ?? '未选择项目',
-    countdownMinutes,
+    countdownMinutes: effectiveCountdownMinutes,
     showElapsed,
+    autoTimer: data.autoTimer,
+    autoTimerState: data.autoTimerState,
   });
 
   return (
@@ -137,6 +140,8 @@ export function MiniTimer() {
       data-status={data.timer.status}
       data-taskbar={taskbarLight ? 'light' : 'dark'}
       data-countdown={countingDown}
+      data-auto={data.autoTimer}
+      data-auto-state={data.autoTimerState}
       onContextMenu={handleContextMenu}
     >
       <button
@@ -153,7 +158,7 @@ export function MiniTimer() {
           aria-hidden="true"
         />
         <span className="mini-mode-label" aria-hidden="true">
-          {miniModeLabel(countingDown, showElapsed)}
+          {miniModeLabel(countingDown, showElapsed, data.autoTimer)}
         </span>
         <LiveTime
           timer={data.timer}

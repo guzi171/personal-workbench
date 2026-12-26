@@ -65,9 +65,18 @@ export interface AppMeta {
   onboardingDone: boolean;
   trayHintShown: boolean;
   lastGoalNotifiedDay?: string;
+  autoTimer?: boolean;
+  autoTimerManualPaused?: boolean;
 }
 
 export type TimerStatus = 'idle' | 'running' | 'paused';
+
+export type AutoTimerState =
+  | 'off'
+  | 'waiting'
+  | 'tracking'
+  | 'idle_paused'
+  | 'manual_paused';
 
 export interface TimerState {
   activeSpans?: ActiveSpan[];
@@ -124,6 +133,13 @@ export interface IdleNotice {
   subjectName: string;
 }
 
+export interface MidnightEndedNotice {
+  durationMs: number;
+  subjectId: string;
+  subjectName: string;
+  saved: boolean;
+}
+
 export interface AppView {
   version: number;
   savedAt: number;
@@ -135,6 +151,8 @@ export interface AppView {
   settings: StudySettings;
   timer: TimerState;
   elapsedMs: number;
+  autoTimer: boolean;
+  autoTimerState: AutoTimerState;
   restoredTimer: boolean;
   dataDir: string;
   meta: AppMeta;

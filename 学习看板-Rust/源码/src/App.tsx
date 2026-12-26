@@ -35,6 +35,7 @@ import {
   exportToPath,
   openDataDir,
   restoreBackup,
+  setCountdownPreference,
   setMiniTimer,
   type UpdateCheckResult,
 } from './lib/commands';
@@ -80,7 +81,31 @@ export default function App() {
   const theme = useTheme();
   const { countdownMinutes, setCountdownMinutes } = useCountdown();
   useViewportRecovery();
-  const countdownTarget = countdownTargetMs(countdownMinutes);
+  const effectiveCountdownMinutes = data.autoTimer ? 0 : countdownMinutes;
+  const countdownTarget = countdownTargetMs(effectiveCountdownMinutes);
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    void setCountdownPreference(countdownMinutes).catch(() => undefined);
+  }, [countdownMinutes]);
+
+  const handleCountdownChange = useCallback(
+    (nextMinutes: number) => {
+      if (data.autoTimer) {
+        void data.setAutoTimer(false).then(() => setCountdownMinutes(nextMinutes));
+        return;
+      }
+      setCountdownMinutes(nextMinutes);
+    },
+    [data.autoTimer, data.setAutoTimer, setCountdownMinutes],
+  );
+
+  const handleAutoTimerChange = useCallback(
+    (enabled: boolean) => {
+      void data.setAutoTimer(enabled);
+    },
+    [data.setAutoTimer],
+  );
   const statsNowRef = useRef(Date.now());
   const [statsNow, setStatsNow] = useState(statsNowRef.current);
   const [view, setView] = useState<WorkbenchView>(readView);
@@ -475,8 +500,11 @@ export default function App() {
           title={collapsed ? `个人工作台 · ${pageMeta.title}` : pageMeta.title}
           dark={theme.preset.mode === 'dark'}
           timer={data.timer}
+          autoTimer={data.autoTimer}
+          autoTimerState={data.autoTimerState}
           showTimer={showTopbarTimer}
           subjectName={timerSubject?.name}
+          subjectColor={timerSubject?.color}
           countdownMs={countdownTarget}
           canStart={data.subjects.length > 0}
           onFocus={() => handleNavigate('focus')}
@@ -529,8 +557,9 @@ export default function App() {
               <TodayPage
                 data={data}
                 now={statsNow}
-                countdownMinutes={countdownMinutes}
-                onCountdownChange={setCountdownMinutes}
+                countdownMinutes={effectiveCountdownMinutes}
+                onCountdownChange={handleCountdownChange}
+                onAutoTimerChange={handleAutoTimerChange}
                 launcher={launcher.data}
                 onNavigate={handleNavigate}
                 onToggle={() => void data.toggleTimer()}
@@ -546,8 +575,9 @@ export default function App() {
               <FocusPage
                 data={data}
                 now={statsNow}
-                countdownMinutes={countdownMinutes}
-                onCountdownChange={setCountdownMinutes}
+                countdownMinutes={effectiveCountdownMinutes}
+                onCountdownChange={handleCountdownChange}
+                onAutoTimerChange={handleAutoTimerChange}
                 onToggle={() => void data.toggleTimer()}
                 onEnd={timerFlow.requestEnd}
                 onAddSubject={() => setSettingsView('add')}

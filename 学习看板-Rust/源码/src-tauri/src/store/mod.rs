@@ -36,6 +36,12 @@ pub struct AppStore {
     inner: Arc<StoreInner>,
 }
 
+#[derive(Default)]
+struct AutoTimerRuntime {
+    cooldown_until_ms: i64,
+    last_pause_input_tick: Option<u32>,
+}
+
 struct StoreInner {
     data_dir: PathBuf,
     data_path: PathBuf,
@@ -45,6 +51,7 @@ struct StoreInner {
     save_error: Mutex<Option<String>>,
     app: RwLock<Option<AppHandle>>,
     restored_timer: bool,
+    auto_runtime: Mutex<AutoTimerRuntime>,
 }
 
 impl AppStore {
@@ -91,6 +98,13 @@ impl AppStore {
                 }
             }
         }
+        if load_error.is_none() && crossed_midnight(&data.timer, stats::day_start_ms(now_ms())) {
+            let now = now_ms();
+            if settle_midnight_timer(&mut data, now, 0, crate::idle::IDLE_THRESHOLD_MS).is_some() {
+                restored_timer = false;
+                needs_save = true;
+            }
+        }
         let store = Self {
             inner: Arc::new(StoreInner {
                 data_dir,
@@ -101,6 +115,10 @@ impl AppStore {
                 load_error,
                 app: RwLock::new(None),
                 restored_timer,
+                auto_runtime: Mutex::new(AutoTimerRuntime {
+                    cooldown_until_ms: now_ms() + 1_500,
+                    last_pause_input_tick: crate::idle::current_input_tick(),
+                }),
             }),
         };
         if needs_save {
@@ -131,6 +149,33 @@ impl AppStore {
         self.inner.data.lock().unwrap_or_else(|e| e.into_inner()).timer.status == TimerStatus::Running
     }
 
+    pub fn auto_timer_enabled(&self) -> bool {
+        self.inner.data.lock().unwrap_or_else(|e| e.into_inner()).meta.auto_timer
+    }
+
+    fn compute_auto_timer_state(&self, data: &AppData) -> AutoTimerState {
+        if !data.meta.auto_timer {
+            return AutoTimerState::Off;
+        }
+        match data.timer.status {
+            TimerStatus::Running => AutoTimerState::Tracking,
+            TimerStatus::Paused => {
+                if data.meta.auto_timer_manual_paused {
+                    AutoTimerState::ManualPaused
+                } else {
+                    AutoTimerState::IdlePaused
+                }
+            }
+            TimerStatus::Idle => {
+                if data.meta.auto_timer_manual_paused {
+                    AutoTimerState::ManualPaused
+                } else {
+                    AutoTimerState::Waiting
+                }
+            }
+        }
+    }
+
     pub fn view(&self) -> AppView {
         let data = self.inner.data.lock().unwrap_or_else(|e| e.into_inner());
         self.build_view(&data)
@@ -155,6 +200,8 @@ impl AppStore {
                 started_at: data.timer.started_at,
             },
             elapsed_ms: elapsed,
+            auto_timer: data.meta.auto_timer,
+            auto_timer_state: self.compute_auto_timer_state(data),
             restored_timer: self.inner.restored_timer,
             data_dir: self.data_dir_string(),
             meta: data.meta.clone(),
@@ -357,6 +404,41 @@ impl AppStore {
         self.start_or_toggle_timer(false)
     }
 
+    fn begin_timer_run(data: &mut AppData, now: i64) {
+        if data.subjects.is_empty() {
+            return;
+        }
+        let mut subject_id = valid_subject_id(data, &data.timer.subject_id);
+        let mut task_id = data.current_task_id.clone();
+        if let Some(task) = task_id
+            .as_ref()
+            .and_then(|id| data.tasks.iter().find(|task| &task.id == id))
+        {
+            subject_id = task.subject_id.clone();
+            let current_id = task.id.clone();
+            if let Some(item) = data.tasks.iter_mut().find(|item| item.id == current_id) {
+                item.status = TaskStatus::Doing;
+                item.completed_at = None;
+                item.updated_at = now;
+            }
+        } else {
+            task_id = None;
+        }
+        if data.timer.status == TimerStatus::Paused {
+            data.timer.status = TimerStatus::Running;
+            data.timer.started_at = Some(now);
+            data.timer.subject_id = subject_id;
+        } else {
+            data.timer = StoredTimer {
+                status: TimerStatus::Running,
+                subject_id,
+                task_id,
+                started_at: Some(now),
+                ..StoredTimer::default()
+            };
+        }
+    }
+
     fn start_or_toggle_timer(&self, toggle: bool) -> Result<AppView, String> {
         self.mutate(|data| {
             if data.subjects.is_empty() {
@@ -365,38 +447,15 @@ impl AppStore {
             if data.timer.status == TimerStatus::Running {
                 if toggle {
                     pause_at(&mut data.timer, now_ms());
+                    data.meta.auto_timer_manual_paused = true;
                 }
                 return Ok(());
             }
-            let mut subject_id = valid_subject_id(data, &data.timer.subject_id);
-            let mut task_id = data.current_task_id.clone();
-            if let Some(task) = task_id
-                .as_ref()
-                .and_then(|id| data.tasks.iter().find(|task| &task.id == id))
-            {
-                subject_id = task.subject_id.clone();
-                let current_id = task.id.clone();
-                if let Some(item) = data.tasks.iter_mut().find(|item| item.id == current_id) {
-                    item.status = TaskStatus::Doing;
-                    item.completed_at = None;
-                    item.updated_at = now_ms();
-                }
-            } else {
-                task_id = None;
-            }
-            if data.timer.status == TimerStatus::Paused {
-                data.timer.status = TimerStatus::Running;
-                data.timer.started_at = Some(now_ms());
-                data.timer.subject_id = subject_id;
-            } else {
-                data.timer = StoredTimer {
-                    status: TimerStatus::Running,
-                    subject_id,
-                    task_id,
-                    started_at: Some(now_ms()),
-                    ..StoredTimer::default()
-                };
-            }
+            Self::begin_timer_run(data, now_ms());
+            data.meta.auto_timer_manual_paused = false;
+            let mut runtime = self.inner.auto_runtime.lock().unwrap_or_else(|e| e.into_inner());
+            runtime.cooldown_until_ms = 0;
+            runtime.last_pause_input_tick = None;
             Ok(())
         })?;
         Ok(self.view())
@@ -404,10 +463,14 @@ impl AppStore {
 
     pub fn pause_timer(&self) -> Result<AppView, String> {
         self.mutate(|data| {
+            if data.meta.auto_timer {
+                data.meta.auto_timer_manual_paused = true;
+            }
             if data.timer.status != TimerStatus::Running {
                 return Ok(());
             }
             pause_at(&mut data.timer, now_ms());
+            data.meta.auto_timer_manual_paused = true;
             Ok(())
         })?;
         Ok(self.view())
@@ -430,6 +493,10 @@ impl AppStore {
             }
             data.timer.status = TimerStatus::Running;
             data.timer.started_at = Some(now);
+            data.meta.auto_timer_manual_paused = false;
+            let mut runtime = self.inner.auto_runtime.lock().unwrap_or_else(|e| e.into_inner());
+            runtime.cooldown_until_ms = 0;
+            runtime.last_pause_input_tick = None;
             Ok(())
         })?;
         Ok(self.view())
@@ -442,9 +509,121 @@ impl AppStore {
             data.timer.started_at = None;
             data.timer.active_spans.clear();
             data.timer.subject_id = valid_subject_id(data, &data.timer.subject_id);
+            data.meta.auto_timer_manual_paused = false;
+            let mut runtime = self.inner.auto_runtime.lock().unwrap_or_else(|e| e.into_inner());
+            runtime.cooldown_until_ms = now_ms() + 5_000;
+            runtime.last_pause_input_tick = crate::idle::current_input_tick();
             Ok(())
         })?;
         Ok(self.view())
+    }
+
+    pub fn set_auto_timer(&self, enabled: bool) -> Result<AppView, String> {
+        self.mutate(|data| {
+            data.meta.auto_timer = enabled;
+            data.meta.auto_timer_manual_paused = false;
+            if enabled && data.timer.status != TimerStatus::Running {
+                let now = now_ms();
+                let mut runtime = self.inner.auto_runtime.lock().unwrap_or_else(|e| e.into_inner());
+                runtime.cooldown_until_ms = now + 3_000;
+                runtime.last_pause_input_tick = crate::idle::current_input_tick();
+            } else {
+                let mut runtime = self.inner.auto_runtime.lock().unwrap_or_else(|e| e.into_inner());
+                runtime.cooldown_until_ms = 0;
+                runtime.last_pause_input_tick = None;
+            }
+            Ok(())
+        })?;
+        Ok(self.view())
+    }
+
+    pub fn tick_auto_timer(
+        &self,
+        now: i64,
+        idle_ms: i64,
+        suspend_gap: i64,
+        input_tick: Option<u32>,
+        idle_threshold_ms: i64,
+        active_window_ms: i64,
+    ) -> Result<bool, String> {
+        let (auto_enabled, status, has_subjects) = {
+            let data = self.inner.data.lock().unwrap_or_else(|e| e.into_inner());
+            (data.meta.auto_timer, data.timer.status, !data.subjects.is_empty())
+        };
+        if !auto_enabled || !has_subjects {
+            return Ok(false);
+        }
+        let away = idle_ms.max(suspend_gap);
+        if status == TimerStatus::Running {
+            if away < idle_threshold_ms {
+                return Ok(false);
+            }
+            return self.mutate(|data| {
+                if !data.meta.auto_timer
+                    || data.meta.auto_timer_manual_paused
+                    || data.timer.status != TimerStatus::Running
+                {
+                    return Ok(false);
+                }
+                let started_at = data.timer.started_at.unwrap_or(now);
+                let active_end = (now - away).max(started_at);
+                pause_at(&mut data.timer, active_end);
+                if data.timer.accumulated_ms < 1_000 {
+                    data.timer = StoredTimer {
+                        subject_id: valid_subject_id(data, &data.timer.subject_id),
+                        ..StoredTimer::default()
+                    };
+                }
+                let mut runtime = self.inner.auto_runtime.lock().unwrap_or_else(|e| e.into_inner());
+                runtime.last_pause_input_tick = input_tick;
+                runtime.cooldown_until_ms = now + 3_000;
+                Ok(true)
+            });
+        }
+
+        let manual_paused = self
+            .inner
+            .data
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .meta
+            .auto_timer_manual_paused;
+        let can_start = {
+            let runtime = self.inner.auto_runtime.lock().unwrap_or_else(|e| e.into_inner());
+            if manual_paused || now < runtime.cooldown_until_ms {
+                false
+            } else {
+                match (runtime.last_pause_input_tick, input_tick) {
+                    (Some(prev), Some(curr)) => {
+                        curr != prev && idle_ms < active_window_ms && suspend_gap == 0
+                    }
+                    _ => idle_ms < active_window_ms && idle_ms < 4_000 && suspend_gap == 0,
+                }
+            }
+        };
+        if !can_start {
+            return Ok(false);
+        }
+
+        self.mutate(|data| {
+            if !data.meta.auto_timer
+                || data.meta.auto_timer_manual_paused
+                || data.subjects.is_empty()
+                || data.timer.status == TimerStatus::Running
+            {
+                return Ok(false);
+            }
+            let mut runtime = self.inner.auto_runtime.lock().unwrap_or_else(|e| e.into_inner());
+            if now < runtime.cooldown_until_ms {
+                return Ok(false);
+            }
+            let last_end = data.timer.active_spans.last().map(|span| span.end_ts).unwrap_or(0);
+            let start_at = (now - idle_ms.max(0)).max(last_end).max(0).min(now);
+            Self::begin_timer_run(data, start_at);
+            runtime.cooldown_until_ms = 0;
+            runtime.last_pause_input_tick = None;
+            Ok(true)
+        })
     }
 
     pub fn set_active_subject(&self, subject_id: &str) -> Result<AppView, String> {
@@ -544,6 +723,10 @@ impl AppStore {
                 subject_id,
                 ..StoredTimer::default()
             };
+            data.meta.auto_timer_manual_paused = false;
+            let mut runtime = self.inner.auto_runtime.lock().unwrap_or_else(|e| e.into_inner());
+            runtime.cooldown_until_ms = now_ms() + 5_000;
+            runtime.last_pause_input_tick = crate::idle::current_input_tick();
             Ok(session)
         })?;
         self.maybe_notify_goal();
@@ -569,6 +752,47 @@ impl AppStore {
         })
         .ok()
         .flatten()
+    }
+
+    pub fn auto_end_at_midnight(
+        &self,
+        now: i64,
+        away_ms: i64,
+        input_tick: Option<u32>,
+    ) -> Option<MidnightEndedNotice> {
+        {
+            let data = self.inner.data.lock().unwrap_or_else(|e| e.into_inner());
+            if !crossed_midnight(&data.timer, stats::day_start_ms(now)) {
+                return None;
+            }
+        }
+        let notice = self
+            .mutate(|data| {
+                let Some(notice) = settle_midnight_timer(
+                    data,
+                    now,
+                    away_ms,
+                    crate::idle::IDLE_THRESHOLD_MS,
+                ) else {
+                    return Ok(None);
+                };
+                if data.meta.auto_timer {
+                    let mut runtime = self
+                        .inner
+                        .auto_runtime
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    runtime.cooldown_until_ms = now + 3_000;
+                    runtime.last_pause_input_tick = input_tick;
+                }
+                Ok(Some(notice))
+            })
+            .ok()
+            .flatten();
+        if notice.as_ref().is_some_and(|notice| notice.saved) {
+            self.maybe_notify_goal();
+        }
+        notice
     }
 
 
