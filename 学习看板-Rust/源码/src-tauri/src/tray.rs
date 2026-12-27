@@ -123,12 +123,12 @@ fn handle_mode_event(app: &AppHandle, id: &str) {
     let Some(store) = app.try_state::<AppStore>() else {
         return;
     };
-    let view = store.view();
-    let locked = view.timer.status == TimerStatus::Running;
+    let snap = store.tray_snapshot();
+    let locked = snap.status == TimerStatus::Running;
     let countdown_running =
-        locked && !view.auto_timer && current_countdown_minutes_pref() > 0;
+        locked && !snap.auto_timer && current_countdown_minutes_pref() > 0;
     if id == "tray-mode-auto" {
-        if view.auto_timer || !countdown_running {
+        if snap.auto_timer || !countdown_running {
             let _ = store.set_auto_timer(true);
         }
         return;
@@ -139,7 +139,7 @@ fn handle_mode_event(app: &AppHandle, id: &str) {
             if (minutes > 0 && locked) || countdown_running {
                 return;
             }
-            if view.auto_timer && store.set_auto_timer(false).is_err() {
+            if snap.auto_timer && store.set_auto_timer(false).is_err() {
                 return;
             }
             set_countdown_minutes_pref(minutes);
@@ -152,58 +152,60 @@ fn handle_mode_event(app: &AppHandle, id: &str) {
 pub fn spawn_updater(app: AppHandle, store: AppStore) {
     thread::spawn(move || loop {
         thread::sleep(Duration::from_secs(15));
-        update(&app, &store);
+        if store.timer_running() {
+            update(&app, &store);
+        }
     });
 }
 
 pub fn update(app: &AppHandle, store: &AppStore) {
-    let view = store.view();
+    let snap = store.tray_snapshot();
     let handles = app.state::<TrayHandles>();
-    let status = match view.timer.status {
+    let status = match snap.status {
         TimerStatus::Idle => {
-            if view.auto_timer {
+            if snap.auto_timer {
                 "自动待机"
             } else {
                 "空闲"
             }
         }
         TimerStatus::Running => {
-            if view.auto_timer {
+            if snap.auto_timer {
                 "自动计时中"
             } else {
                 "计时中"
             }
         }
-        TimerStatus::Paused => match view.auto_timer_state {
+        TimerStatus::Paused => match snap.auto_timer_state {
             crate::model::AutoTimerState::IdlePaused => "已自动暂停",
             crate::model::AutoTimerState::ManualPaused => "已手动暂停",
             _ => "已暂停",
         },
     };
-    let elapsed = format_elapsed(view.elapsed_ms);
+    let elapsed = format_elapsed(snap.elapsed_ms);
     let status_text = format!("状态：{status} · {elapsed}");
     let _ = handles.status.set_text(&status_text);
-    let toggle_text = match view.timer.status {
+    let toggle_text = match snap.status {
         TimerStatus::Running => "暂停计时",
         TimerStatus::Paused => "继续计时",
         TimerStatus::Idle => "开始计时",
     };
     let mode_pref = current_countdown_minutes_pref();
-    let locked = view.timer.status == TimerStatus::Running;
-    let countdown_running = locked && !view.auto_timer && mode_pref > 0;
+    let locked = snap.status == TimerStatus::Running;
+    let countdown_running = locked && !snap.auto_timer && mode_pref > 0;
     let _ = handles.mode_stopwatch.set_enabled(!countdown_running);
-    let _ = handles.mode_stopwatch.set_checked(!view.auto_timer && mode_pref == 0);
+    let _ = handles.mode_stopwatch.set_checked(!snap.auto_timer && mode_pref == 0);
     let _ = handles.mode_auto.set_enabled(!countdown_running);
-    let _ = handles.mode_auto.set_checked(view.auto_timer);
+    let _ = handles.mode_auto.set_checked(snap.auto_timer);
     for item in &handles.mode_presets {
         let _ = item.set_enabled(!locked);
     }
     for (index, minutes) in TRAY_COUNTDOWN_PRESETS.iter().enumerate() {
         if let Some(item) = handles.mode_presets.get(index) {
-            let _ = item.set_checked(!view.auto_timer && mode_pref == *minutes);
+            let _ = item.set_checked(!snap.auto_timer && mode_pref == *minutes);
         }
     }
-    let mode_label = if view.auto_timer {
+    let mode_label = if snap.auto_timer {
         "计时模式：自动计时"
     } else if mode_pref > 0 {
         if TRAY_COUNTDOWN_PRESETS.contains(&mode_pref) {
@@ -216,12 +218,10 @@ pub fn update(app: &AppHandle, store: &AppStore) {
     };
     let _ = handles.mode_submenu.set_text(mode_label);
     let _ = handles.toggle.set_text(toggle_text);
-    let _ = handles
-        .toggle
-        .set_enabled(!view.subjects.is_empty());
+    let _ = handles.toggle.set_enabled(snap.has_subjects);
     let _ = handles
         .end
-        .set_enabled(view.timer.status != TimerStatus::Idle);
+        .set_enabled(snap.status != TimerStatus::Idle);
     if let Some(tray) = app.tray_by_id("main-tray") {
         let _ = tray.set_tooltip(Some(&format!("个人工作台 · {status} {elapsed}")));
     }

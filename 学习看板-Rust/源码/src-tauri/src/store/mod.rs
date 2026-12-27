@@ -31,6 +31,15 @@ const SUBJECT_COLORS: [&str; 8] = [
     "#64748b",
 ];
 
+#[derive(Clone, Debug)]
+pub struct TraySnapshot {
+    pub status: TimerStatus,
+    pub auto_timer: bool,
+    pub auto_timer_state: AutoTimerState,
+    pub elapsed_ms: i64,
+    pub has_subjects: bool,
+}
+
 #[derive(Clone)]
 pub struct AppStore {
     inner: Arc<StoreInner>,
@@ -145,12 +154,27 @@ impl AppStore {
         self.inner.data.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    pub fn timer_status(&self) -> TimerStatus {
+        self.inner.data.lock().unwrap_or_else(|e| e.into_inner()).timer.status
+    }
+
     pub fn timer_running(&self) -> bool {
-        self.inner.data.lock().unwrap_or_else(|e| e.into_inner()).timer.status == TimerStatus::Running
+        self.timer_status() == TimerStatus::Running
     }
 
     pub fn auto_timer_enabled(&self) -> bool {
         self.inner.data.lock().unwrap_or_else(|e| e.into_inner()).meta.auto_timer
+    }
+
+    pub fn tray_snapshot(&self) -> TraySnapshot {
+        let data = self.inner.data.lock().unwrap_or_else(|e| e.into_inner());
+        TraySnapshot {
+            status: data.timer.status,
+            auto_timer: data.meta.auto_timer,
+            auto_timer_state: self.compute_auto_timer_state(&data),
+            elapsed_ms: timer_elapsed(&data.timer, now_ms()),
+            has_subjects: !data.subjects.is_empty(),
+        }
     }
 
     fn compute_auto_timer_state(&self, data: &AppData) -> AutoTimerState {
@@ -300,8 +324,25 @@ impl AppStore {
                 .map_err(|error| format!("替换计时快照失败：{}", error.error))?;
             Ok(())
         })();
-        if let Err(error) = result {
-            self.set_save_error(Some(error));
+        match result {
+            Ok(()) => {
+                if self.inner.load_error.is_none() {
+                    let is_snapshot_error = self
+                        .inner
+                        .save_error
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .as_deref()
+                        .is_some_and(|message| message.contains("计时快照"));
+                    if is_snapshot_error {
+                        self.set_save_error(None);
+                    }
+                }
+            }
+            Err(error) => {
+                crate::logging::write("WARN", "store.timer_snapshot", &error);
+                self.set_save_error(Some(error));
+            }
         }
     }
 

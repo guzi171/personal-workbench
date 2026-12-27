@@ -468,11 +468,13 @@ body:has(.mini-timer) #root {
 .mini-timer {
   --mini-fg: #1b1f24;
   --mini-muted: rgba(27, 31, 36, 0.6);
+  --mini-divider: rgba(27, 31, 36, 0.16);
   --mini-hover: rgba(0, 0, 0, 0.07);
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 1px;
-  width: 100vw;
+  width: fit-content;
+  max-width: 100vw;
   height: 100vh;
   padding: 0 2px;
   color: var(--mini-fg);
@@ -484,7 +486,37 @@ body:has(.mini-timer) #root {
 .mini-timer[data-taskbar="dark"] {
   --mini-fg: #f7f8fa;
   --mini-muted: rgba(247, 248, 250, 0.66);
+  --mini-divider: rgba(247, 248, 250, 0.22);
   --mini-hover: rgba(255, 255, 255, 0.12);
+}
+
+/* 当系统原生任务栏隐藏（如自动隐藏或第三方 Dock 替代）时，补充磨砂胶囊底保证可读性 */
+.mini-timer[data-floating="true"] {
+  position: relative;
+  isolation: isolate;
+  padding: 0 7px 0 4px;
+}
+
+.mini-timer[data-floating="true"]::before {
+  content: "";
+  position: absolute;
+  inset: 5px 2px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  background: rgba(240, 244, 248, 0.88);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
+  z-index: -1;
+  pointer-events: none;
+}
+
+.mini-timer[data-floating="true"][data-taskbar="dark"]::before {
+  border-color: rgba(255, 255, 255, 0.14);
+  background: rgba(28, 32, 38, 0.82);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
+}
+
+.mini-timer[data-floating="true"] .mini-main {
+  border-radius: 999px;
 }
 
 .mini-main {
@@ -492,7 +524,7 @@ body:has(.mini-timer) #root {
   display: flex;
   align-items: center;
   gap: 5px;
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
   height: 30px;
   padding: 0 5px 0 8px;
@@ -550,6 +582,20 @@ body:has(.mini-timer) #root {
   letter-spacing: 0.005em;
   font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mini-today {
+  flex: none;
+  margin-left: 2px;
+  padding-left: 6px;
+  border-left: 1px solid var(--mini-divider);
+  color: var(--mini-muted);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 

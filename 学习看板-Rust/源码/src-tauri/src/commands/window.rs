@@ -82,6 +82,11 @@ pub fn get_taskbar_theme() -> bool {
 }
 
 #[tauri::command]
+pub fn get_taskbar_visible() -> bool {
+    visible_shell_tray_rect().is_some()
+}
+
+#[tauri::command]
 pub fn window_action(app: AppHandle, action: String) -> Result<(), String> {
     let Some(window) = app.get_webview_window("main") else {
         return Err("主窗口不存在，无法执行窗口操作".into());
@@ -174,6 +179,7 @@ pub fn show_mini_menu(
     store: State<'_, AppStore>,
     countdown_minutes: i64,
     show_elapsed: bool,
+    show_today: bool,
     timer_status: String,
 ) -> Result<(), String> {
     let auto_timer = store.auto_timer_enabled();
@@ -243,11 +249,16 @@ pub fn show_mini_menu(
         None
     };
 
-    let display_sep = if !auto_timer && countdown_minutes > 0 {
-        Some(PredefinedMenuItem::separator(&app).map_err(|e| format!("创建分隔线失败：{e}"))?)
-    } else {
-        None
-    };
+    let display_sep = PredefinedMenuItem::separator(&app).map_err(|e| format!("创建分隔线失败：{e}"))?;
+    let today_item = CheckMenuItem::with_id(
+        &app,
+        "mini-today-toggle",
+        "任务栏显示今日累计",
+        true,
+        show_today,
+        None::<&str>,
+    )
+    .map_err(|e| format!("创建菜单项失败：{e}"))?;
     let display_item = if !auto_timer && countdown_minutes > 0 {
         Some(
             CheckMenuItem::with_id(
@@ -282,8 +293,9 @@ pub fn show_mini_menu(
     if let Some(ref custom) = custom_item {
         items.push(custom);
     }
-    if let (Some(ref sep), Some(ref display)) = (&display_sep, &display_item) {
-        items.push(sep);
+    items.push(&display_sep);
+    items.push(&today_item);
+    if let Some(ref display) = display_item {
         items.push(display);
     }
     items.push(&sep2);
@@ -309,13 +321,16 @@ pub(crate) fn handle_mini_menu_event(app: &AppHandle, event: tauri::menu::MenuEv
         "mini-display-toggle" => {
             let _ = app.emit("mini://toggle-display", ());
         }
+        "mini-today-toggle" => {
+            let _ = app.emit("mini://toggle-today", ());
+        }
         "mini-hide" => {
             let _ = set_mini_timer(app.clone(), false);
             let _ = app.emit("mini://hidden", ());
         }
         "mini-mode-auto" => {
             if let Some(store) = app.try_state::<AppStore>() {
-                let locked = store.view().timer.status == crate::model::TimerStatus::Running;
+                let locked = store.timer_status() == crate::model::TimerStatus::Running;
                 let countdown_running = locked
                     && !store.auto_timer_enabled()
                     && crate::tray::current_countdown_minutes_pref() > 0;
@@ -333,8 +348,7 @@ pub(crate) fn handle_mini_menu_event(app: &AppHandle, event: tauri::menu::MenuEv
                 if let Ok(minutes) = raw.parse::<i64>() {
                     let minutes = minutes.max(0);
                     if let Some(store) = app.try_state::<AppStore>() {
-                        let locked =
-                            store.view().timer.status == crate::model::TimerStatus::Running;
+                        let locked = store.timer_status() == crate::model::TimerStatus::Running;
                         let countdown_running = locked
                             && !store.auto_timer_enabled()
                             && crate::tray::current_countdown_minutes_pref() > 0;
@@ -376,12 +390,36 @@ pub(crate) fn mini_target_position(
         });
     Ok(monitor.map(|monitor| {
         let area = monitor.work_area();
-        let gap = (8.0 * monitor.scale_factor()) as i32;
-        let vertical_gap = 52.0 * monitor.scale_factor();
-        let x = area.position.x + gap;
-        let y = area.position.y + area.size.height as i32 - vertical_gap as i32;
-        (x, y)
+        let scale = monitor.scale_factor();
+        let monitor_bottom = monitor.position().y + monitor.size().height as i32;
+        let work_bottom = area.position.y + area.size.height as i32;
+        fallback_mini_position(
+            area.position.x,
+            work_bottom,
+            monitor_bottom,
+            size.height as i32,
+            scale,
+        )
     }))
+}
+
+fn fallback_mini_position(
+    area_left: i32,
+    work_bottom: i32,
+    monitor_bottom: i32,
+    mini_height: i32,
+    scale: f64,
+) -> (i32, i32) {
+    let gap = (8.0 * scale) as i32;
+    let reserved_bottom = monitor_bottom - work_bottom;
+    let x = area_left + gap;
+    // 任务栏不可探测时优先贴合底部预留栏居中，避免向上漂浮到桌面上方
+    let y = if reserved_bottom >= mini_height {
+        work_bottom + (reserved_bottom - mini_height) / 2
+    } else {
+        monitor_bottom - mini_height - (4.0 * scale) as i32
+    };
+    (x, y)
 }
 
 pub(crate) fn position_mini_window(
@@ -563,35 +601,126 @@ pub(crate) fn raise_mini_window(window: &tauri::WebviewWindow) {
 pub(crate) fn raise_mini_window(_window: &tauri::WebviewWindow) {}
 
 #[cfg(windows)]
-fn taskbar_rect() -> Option<(i32, i32, i32)> {
-    use windows_sys::Win32::Foundation::RECT;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowRect};
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
+fn rect_intersection_size(
+    a: &windows_sys::Win32::Foundation::RECT,
+    b: &windows_sys::Win32::Foundation::RECT,
+) -> (i32, i32) {
+    let left = a.left.max(b.left);
+    let top = a.top.max(b.top);
+    let right = a.right.min(b.right);
+    let bottom = a.bottom.min(b.bottom);
+    ((right - left).max(0), (bottom - top).max(0))
+}
 
-    let class: Vec<u16> = OsStr::new("Shell_TrayWnd")
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    unsafe {
-        let handle = FindWindowW(class.as_ptr(), std::ptr::null());
-        if handle.is_null() {
-            return None;
+#[cfg(windows)]
+fn visible_shell_tray_rect() -> Option<(i32, i32, i32)> {
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONULL,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClassNameW, GetWindowRect, IsWindowVisible,
+    };
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        if IsWindowVisible(hwnd) == 0 {
+            return 1;
+        }
+        let mut class_buf = [0u16; 64];
+        let len = GetClassNameW(hwnd, class_buf.as_mut_ptr(), class_buf.len() as i32);
+        if len <= 0 {
+            return 1;
+        }
+        if String::from_utf16_lossy(&class_buf[..len as usize]) != "Shell_TrayWnd" {
+            return 1;
         }
         let mut rect: RECT = std::mem::zeroed();
-        if GetWindowRect(handle, &mut rect) == 0 {
-            return None;
+        if GetWindowRect(hwnd, &mut rect) == 0 {
+            return 1;
         }
+        let width = rect.right - rect.left;
         let height = rect.bottom - rect.top;
-        if height <= 0 {
+        if width <= 0 || height <= 0 {
+            return 1;
+        }
+        let monitor = MonitorFromRect(&rect, MONITOR_DEFAULTTONULL);
+        if monitor.is_null() {
+            return 1;
+        }
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(monitor, &mut info) == 0 {
+            return 1;
+        }
+        let (vis_w, vis_h) = rect_intersection_size(&rect, &info.rcMonitor);
+        // 排除隐藏占位（如第三方任务栏的 0×0 假 Shell_TrayWnd）和已收起到屏幕外的自动隐藏任务栏
+        if vis_w < 24 || vis_h < 24 {
+            return 1;
+        }
+        let out = &mut *(lparam as *mut Option<(i32, i32, i32)>);
+        *out = Some((rect.left, rect.top, height));
+        0
+    }
+
+    let mut found: Option<(i32, i32, i32)> = None;
+    unsafe {
+        let _ = EnumWindows(Some(enum_proc), &mut found as *mut _ as LPARAM);
+    }
+    found
+}
+
+#[cfg(not(windows))]
+fn visible_shell_tray_rect() -> Option<(i32, i32, i32)> {
+    None
+}
+
+#[cfg(windows)]
+fn appbar_taskbar_rect() -> Option<(i32, i32, i32)> {
+    use windows_sys::Win32::UI::Shell::{SHAppBarMessage, ABM_GETTASKBARPOS, APPBARDATA};
+
+    unsafe {
+        let mut data: APPBARDATA = std::mem::zeroed();
+        data.cbSize = std::mem::size_of::<APPBARDATA>() as u32;
+        if SHAppBarMessage(ABM_GETTASKBARPOS, &mut data) == 0 {
             return None;
         }
-        Some((rect.left, rect.top, height))
+        let width = data.rc.right - data.rc.left;
+        let height = data.rc.bottom - data.rc.top;
+        // 仅使用水平任务栏（顶部或底部），避免竖排任务栏导致垂直居中偏移
+        if width <= 0 || height <= 0 || width <= height {
+            return None;
+        }
+        Some((data.rc.left, data.rc.top, height))
     }
+}
+
+#[cfg(windows)]
+fn taskbar_rect() -> Option<(i32, i32, i32)> {
+    visible_shell_tray_rect().or_else(appbar_taskbar_rect)
 }
 
 #[cfg(not(windows))]
 fn taskbar_rect() -> Option<(i32, i32, i32)> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fallback_mini_position;
+
+    #[test]
+    fn fallback_centers_inside_reserved_bottom_band() {
+        // 2560x1440 @ 125%: work_bottom=1367, monitor_bottom=1440, mini_height=55
+        let (x, y) = fallback_mini_position(0, 1367, 1440, 55, 1.25);
+        assert_eq!(x, 10);
+        assert_eq!(y, 1376);
+    }
+
+    #[test]
+    fn fallback_clamps_near_monitor_bottom_when_no_reserved_band() {
+        let (x, y) = fallback_mini_position(0, 1440, 1440, 55, 1.25);
+        assert_eq!(x, 10);
+        assert_eq!(y, 1380);
+    }
 }
 

@@ -3,12 +3,34 @@ use std::path::Path;
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 
-use super::scan::{resolve_shortcut_metadata, resolve_shortcut_target};
+use super::scan::resolve_shortcut_metadata;
+#[cfg(test)]
+use super::scan::resolve_shortcut_target;
 
 #[cfg(windows)]
 use super::*;
 
 const MAX_ICON_DIM: u32 = 96;
+
+pub(super) fn normalize_shell_appsfolder_path(path: &str) -> Option<String> {
+    let trimmed = path.trim();
+    let prefix = "shell:appsfolder";
+    if trimmed.len() <= prefix.len() {
+        return None;
+    }
+    if !trimmed[..prefix.len()].eq_ignore_ascii_case(prefix) {
+        return None;
+    }
+    let after = &trimmed[prefix.len()..];
+    if !after.starts_with('\\') && !after.starts_with('/') {
+        return None;
+    }
+    let inner = after.trim_start_matches(['\\', '/']).trim();
+    if inner.is_empty() {
+        return None;
+    }
+    Some(format!(r"shell:AppsFolder\{inner}"))
+}
 
 pub(super) fn extract_shell_appsfolder_local_path(path: &str) -> Option<&str> {
     let trimmed = path.trim();
@@ -20,14 +42,19 @@ pub(super) fn extract_shell_appsfolder_local_path(path: &str) -> Option<&str> {
         return None;
     }
     let rest = &trimmed[prefix.len()..];
-    let inner = rest.strip_prefix('\\').or_else(|| rest.strip_prefix('/'))?.trim();
-    let bytes = inner.as_bytes();
-    let is_drive = bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && (bytes[2] == b'\\' || bytes[2] == b'/');
-    let is_unc = inner.starts_with("\\\\");
-    (is_drive || is_unc).then_some(inner)
+    let after_sep = rest.strip_prefix('\\').or_else(|| rest.strip_prefix('/'))?;
+    let trimmed_once = after_sep.trim();
+    let is_unc = trimmed_once.starts_with("\\\\");
+    if is_unc {
+        return Some(trimmed_once);
+    }
+    let inner = trimmed_once.trim_start_matches(['\\', '/']).trim();
+    let inner_bytes = inner.as_bytes();
+    let is_drive = inner_bytes.len() >= 3
+        && inner_bytes[0].is_ascii_alphabetic()
+        && inner_bytes[1] == b':'
+        && (inner_bytes[2] == b'\\' || inner_bytes[2] == b'/');
+    is_drive.then_some(inner)
 }
 
 pub(super) fn expand_env_vars(input: &str) -> String {
@@ -90,6 +117,7 @@ pub(super) fn parse_url_icon(path: &str) -> Option<(String, i32)> {
     icon_file.map(|file| (file, icon_index))
 }
 
+#[cfg(test)]
 pub(super) fn icon_source_path(path: &str) -> String {
     if let Some(local) = extract_shell_appsfolder_local_path(path) {
         return local.to_string();
@@ -225,11 +253,13 @@ pub(super) fn downscale_rgba(width: u32, height: u32, rgba: &[u8], max_dim: u32)
                 }
             }
             let out_idx = ((dy * dst_w + dx) * 4) as usize;
-            let avg_a = if count > 0 { (sum_a + count / 2) / count } else { 0 };
-            if sum_a > 0 {
-                out[out_idx] = ((sum_r + sum_a / 2) / sum_a).min(255) as u8;
-                out[out_idx + 1] = ((sum_g + sum_a / 2) / sum_a).min(255) as u8;
-                out[out_idx + 2] = ((sum_b + sum_a / 2) / sum_a).min(255) as u8;
+            let avg_a = (sum_a + count / 2).checked_div(count).unwrap_or(0);
+            if let Some(r) = (sum_r + sum_a / 2).checked_div(sum_a) {
+                let g = (sum_g + sum_a / 2).checked_div(sum_a).unwrap_or(0);
+                let b = (sum_b + sum_a / 2).checked_div(sum_a).unwrap_or(0);
+                out[out_idx] = r.min(255) as u8;
+                out[out_idx + 1] = g.min(255) as u8;
+                out[out_idx + 2] = b.min(255) as u8;
                 out[out_idx + 3] = avg_a.min(255) as u8;
             }
         }
@@ -455,7 +485,8 @@ fn extract_shgetfileinfo_png(path: &str) -> Option<Vec<u8>> {
 
 #[cfg(windows)]
 fn extract_single_path_png(path: &str) -> Option<Vec<u8>> {
-    if !path.starts_with("shell:") {
+    let is_shell = path.trim().len() >= 6 && path.trim()[..6].eq_ignore_ascii_case("shell:");
+    if !is_shell {
         if let Some(png) = extract_private_icon_png(path, 0) {
             return Some(png);
         }
@@ -463,7 +494,7 @@ fn extract_single_path_png(path: &str) -> Option<Vec<u8>> {
     if let Some(png) = extract_item_image_png(path) {
         return Some(png);
     }
-    if !path.starts_with("shell:") {
+    if !is_shell {
         return extract_shgetfileinfo_png(path);
     }
     None
@@ -529,7 +560,12 @@ fn extract_icon_png(original_path: &str, resolved_source: &str) -> Option<Vec<u8
                 return Some(png);
             }
         }
-        return extract_item_image_png(original_path);
+        let target = normalize_shell_appsfolder_path(original_path);
+        return extract_item_image_png(target.as_deref().unwrap_or(original_path));
+    }
+
+    if let Some(normalized) = normalize_shell_appsfolder_path(original_path) {
+        return extract_item_image_png(&normalized);
     }
 
     if resolved_source != original_path && Path::new(resolved_source).exists() {

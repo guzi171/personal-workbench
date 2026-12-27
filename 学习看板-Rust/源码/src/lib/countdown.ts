@@ -1,3 +1,5 @@
+import { formatMinutesCN } from './format.ts';
+
 export const COUNTDOWN_KEY = 'study-board:countdown-minutes';
 
 export const MAX_COUNTDOWN_MINUTES = 24 * 60;
@@ -106,8 +108,13 @@ export function formatMiniTimerTooltip(input: {
   showElapsed: boolean;
   autoTimer?: boolean;
   autoTimerState?: string;
+  todayMinutes?: number;
 }): string {
   const { actionLabel, subjectName, countdownMinutes, showElapsed, autoTimer = false } = input;
+  const todayText =
+    typeof input.todayMinutes === 'number' && Number.isFinite(input.todayMinutes)
+      ? ` · 今日 ${formatMinutesCN(input.todayMinutes)}`
+      : '';
   if (autoTimer) {
     const stateText =
       input.autoTimerState === 'idle_paused'
@@ -117,13 +124,13 @@ export function formatMiniTimerTooltip(input: {
           : input.autoTimerState === 'waiting'
             ? '自动待机，操作电脑自动开始'
             : '自动计时中，5 分钟无操作自动暂停';
-    return `${actionLabel} · ${subjectName} · ${stateText}（右键切换）`;
+    return `${actionLabel} · ${subjectName}${todayText} · ${stateText}（右键切换）`;
   }
   if (countdownMinutes <= 0) {
-    return `${actionLabel} · ${subjectName} · 正计时（右键切换模式）`;
+    return `${actionLabel} · ${subjectName}${todayText} · 正计时（右键切换模式）`;
   }
   const viewText = showElapsed ? '当前显示已专注' : '当前显示剩余';
-  return `${actionLabel} · ${subjectName} · 倒计时 ${formatCountdownLabel(countdownMinutes)}（${viewText}，右键切换）`;
+  return `${actionLabel} · ${subjectName}${todayText} · 倒计时 ${formatCountdownLabel(countdownMinutes)}（${viewText}，右键切换）`;
 }
 
 export function formatCountdownLabel(minutes: number): string {

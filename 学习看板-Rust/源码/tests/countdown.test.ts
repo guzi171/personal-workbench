@@ -169,7 +169,20 @@ test('迷你计时器进度比例与提示文案随正/倒计时与显示模式�
       subjectName: '立芯嵌入式',
       countdownMinutes: 20,
       showElapsed: true,
+      todayMinutes: 85,
     }),
-    /倒计时 20 分钟（当前显示已专注，右键切换）/,
+    /今日 1时25分 · 倒计时 20 分钟（当前显示已专注，右键切换）/,
+  );
+  assert.match(
+    formatMiniTimerTooltip({
+      actionLabel: '暂停计时',
+      subjectName: 'STM32',
+      countdownMinutes: 0,
+      showElapsed: false,
+      autoTimer: true,
+      autoTimerState: 'tracking',
+      todayMinutes: 22,
+    }),
+    /今日 22分 · 自动计时中，5 分钟无操作自动暂停/,
   );
 });

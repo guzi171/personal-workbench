@@ -14,10 +14,21 @@ export function LiveTime({ timer, className, countdownMs }: LiveTimeProps) {
 
   useEffect(() => {
     if (timer.status !== 'running') return;
-    const interval = window.setInterval(() => {
+    let interval: number | undefined;
+    const sync = () => {
+      window.clearInterval(interval);
+      if (document.hidden) return;
       force((value) => value + 1);
-    }, 250);
-    return () => window.clearInterval(interval);
+      interval = window.setInterval(() => {
+        force((value) => value + 1);
+      }, 250);
+    };
+    sync();
+    document.addEventListener('visibilitychange', sync);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', sync);
+    };
   }, [timer.accumulatedMs, timer.startedAt, timer.status]);
 
   const elapsed =

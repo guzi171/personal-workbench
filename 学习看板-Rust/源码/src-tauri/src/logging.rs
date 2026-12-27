@@ -8,6 +8,7 @@ const KEEP: usize = 3;
 const MAX_DETAIL_CHARS: usize = 400;
 
 static DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 pub fn init(dir: &Path) {
     let _ = fs::create_dir_all(dir);
@@ -46,6 +47,7 @@ pub fn write(level: &str, event: &str, detail: &str) {
         format!("{stamp} {level} {event} {detail}\n")
     };
 
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = dir.join("app.log");
     if fs::metadata(&path).map(|meta| meta.len() > MAX_BYTES).unwrap_or(false) {
         rotate(&dir);

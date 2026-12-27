@@ -204,7 +204,7 @@ pub async fn install_update(
     store: State<'_, AppStore>,
     manifest_url: Option<String>,
 ) -> Result<String, String> {
-    if store.view().timer.status != TimerStatus::Idle {
+    if store.timer_status() != TimerStatus::Idle {
         return Err("当前有未结束的计时，请先结束并保存后再更新。".to_string());
     }
 

@@ -1,7 +1,7 @@
 use super::*;
 use super::icons::{
     downscale_rgba, expand_env_vars, extract_shell_appsfolder_local_path, icon_cache_filename,
-    icon_source_path, parse_url_icon, prune_unused_icons,
+    icon_source_path, normalize_shell_appsfolder_path, parse_url_icon, prune_unused_icons,
 };
 use super::process::{is_target_running, process_snapshot_for_targets, resolve_running, target_image_names, ProcessSnapshot};
 use super::scan::{organize_store, should_skip, suggest_category};
@@ -581,6 +581,23 @@ use super::scan::{organize_store, should_skip, suggest_category};
             extract_shell_appsfolder_local_path("shell:AppsFolder\\ByteDance.TraeCN"),
             None
         );
+        assert_eq!(
+            extract_shell_appsfolder_local_path("shell:AppsFolder\\\\Claude_pzs8sxrjxfjjc!Claude"),
+            None
+        );
+        assert_eq!(
+            extract_shell_appsfolder_local_path("shell:AppsFolder\\\\C:\\Apps\\Tool.exe"),
+            Some("C:\\Apps\\Tool.exe")
+        );
+        assert_eq!(
+            normalize_shell_appsfolder_path("shell:AppsFolder\\\\Claude_pzs8sxrjxfjjc!Claude"),
+            Some("shell:AppsFolder\\Claude_pzs8sxrjxfjjc!Claude".to_string())
+        );
+        assert_eq!(
+            normalize_shell_appsfolder_path("SHELL:appsfolder/Anysphere.Cursor"),
+            Some("shell:AppsFolder\\Anysphere.Cursor".to_string())
+        );
+        assert_eq!(normalize_shell_appsfolder_path("C:\\Apps\\Tool.exe"), None);
         assert_eq!(extract_shell_appsfolder_local_path("C:\\Apps\\Tool.exe"), None);
     }
 

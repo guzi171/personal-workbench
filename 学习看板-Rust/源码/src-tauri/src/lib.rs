@@ -108,6 +108,7 @@ pub fn run() {
             commands::open_data_dir,
             commands::set_window_theme,
             commands::get_taskbar_theme,
+            commands::get_taskbar_visible,
             commands::set_mini_timer,
             commands::show_mini_menu,
             commands::window_action,

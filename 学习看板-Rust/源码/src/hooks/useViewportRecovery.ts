@@ -7,10 +7,12 @@ export function useViewportRecovery() {
     if (!isTauri()) return;
     const nativeWindow = getCurrentWindow();
     const root = document.documentElement;
+    let disposed = false;
     let debounce: number | undefined;
     let reset: number | undefined;
     const kick = () => {
       window.clearTimeout(debounce);
+      window.clearTimeout(reset);
       debounce = window.setTimeout(() => {
         root.classList.add('wb-repaint');
         void root.getBoundingClientRect();
@@ -18,10 +20,15 @@ export function useViewportRecovery() {
       }, 150);
     };
     const unlisteners: Array<() => void> = [];
-    void nativeWindow.onResized(kick).then((unlisten) => unlisteners.push(unlisten)).catch(() => undefined);
-    void nativeWindow.onMoved(kick).then((unlisten) => unlisteners.push(unlisten)).catch(() => undefined);
-    void nativeWindow.onScaleChanged(kick).then((unlisten) => unlisteners.push(unlisten)).catch(() => undefined);
+    const register = (unlisten: () => void) => {
+      if (disposed) unlisten();
+      else unlisteners.push(unlisten);
+    };
+    void nativeWindow.onResized(kick).then(register).catch(() => undefined);
+    void nativeWindow.onMoved(kick).then(register).catch(() => undefined);
+    void nativeWindow.onScaleChanged(kick).then(register).catch(() => undefined);
     return () => {
+      disposed = true;
       window.clearTimeout(debounce);
       window.clearTimeout(reset);
       root.classList.remove('wb-repaint');

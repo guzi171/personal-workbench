@@ -125,10 +125,13 @@ export const setMiniTimer = (enabled: boolean) =>
 export const showMiniMenu = (input: {
   countdownMinutes: number;
   showElapsed: boolean;
+  showToday: boolean;
   timerStatus: string;
 }) => invoke<void>('show_mini_menu', input);
 
 export const getTaskbarTheme = () => invoke<boolean>('get_taskbar_theme');
+
+export const getTaskbarVisible = () => invoke<boolean>('get_taskbar_visible');
 
 export const getAutostart = () => invoke<boolean>('get_autostart');
 

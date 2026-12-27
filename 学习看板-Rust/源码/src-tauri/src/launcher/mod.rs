@@ -22,7 +22,10 @@ mod scan;
 #[cfg(test)]
 mod tests;
 
-use icons::{extract_shell_appsfolder_local_path, icon_data_url, prune_unused_icons};
+use icons::{
+    extract_shell_appsfolder_local_path, icon_data_url, normalize_shell_appsfolder_path,
+    prune_unused_icons,
+};
 use process::{process_snapshot_for_targets, resolve_running};
 use scan::{ensure_named_category, organize_store, resolve_shortcut_target, scan_shortcuts, should_skip, suggest_category};
 
@@ -529,7 +532,9 @@ fn path_exists(path: &str) -> bool {
     if let Some(local) = extract_shell_appsfolder_local_path(path) {
         return Path::new(local).exists();
     }
-    path.starts_with("shell:") || Path::new(path).exists()
+    let trimmed = path.trim();
+    let is_shell = trimmed.len() >= 6 && trimmed[..6].eq_ignore_ascii_case("shell:");
+    is_shell || Path::new(path).exists()
 }
 
 fn name_from_path(path: &str) -> String {
@@ -1231,8 +1236,9 @@ fn open_path(path: &str, args: &str) -> Result<(), String> {
                 .collect()
         }
 
+        let normalized = normalize_shell_appsfolder_path(path);
         let verb = wide("open");
-        let file = wide(path);
+        let file = wide(normalized.as_deref().unwrap_or(path));
         let args_wide = if args.trim().is_empty() {
             None
         } else {
